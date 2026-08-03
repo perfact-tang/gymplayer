@@ -60,4 +60,29 @@ class WorkoutEngineTest {
 
     assertEquals(40, defaultWeightLbForMachine(machine, emptyList(), emptyList()))
   }
+
+  @Test
+  fun currentTrainingWeightUsesManualPanelValueInsteadOfMachineHistory() {
+    val machine = Machine("m1", "3", "側推胸机", "胸", "🏋", defaultWeight = 40)
+    val recentSession = WorkoutSession(id = "recent", uid = "local", startedAt = LocalDateTime.parse("2026-01-08T10:00:00"))
+    val historicalSet =
+      WorkoutSet(
+        sessionId = recentSession.id,
+        machineId = machine.id,
+        machineNumber = machine.number,
+        machineName = machine.name,
+        setIndex = 1,
+        weightKg = 190,
+        reps = 10,
+      )
+    val state =
+      AppState(
+        selectedMachine = machine,
+        sessions = listOf(recentSession),
+        savedSets = listOf(historicalSet),
+        trainingWeightInput = "200",
+      )
+
+    assertEquals(200, state.currentTrainingWeight())
+  }
 }

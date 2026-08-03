@@ -97,6 +97,7 @@ import androidx.media3.session.MediaSession
 import com.vibecodingjapan.gymplayer.AppState
 import com.vibecodingjapan.gymplayer.AppLanguage
 import com.vibecodingjapan.gymplayer.AppViewModel
+import com.vibecodingjapan.gymplayer.currentTrainingWeight
 import com.vibecodingjapan.gymplayer.BodyCheck
 import com.vibecodingjapan.gymplayer.BodyResult
 import com.vibecodingjapan.gymplayer.GymRepository
@@ -784,9 +785,8 @@ private fun RequiredNumberCard(title: String, value: String, onValueChange: (Str
 
 @Composable
 private fun TrainingScreen(state: AppState, vm: AppViewModel) {
-  val defaultWeightLb = defaultWeightLbForMachine(state.selectedMachine, state.sessions, state.savedSets)
-  var weight by remember(state.selectedMachine.id, defaultWeightLb, state.weightUnit) { mutableStateOf(displayWeightFromLb(defaultWeightLb, state.weightUnit).toString()) }
-  var reps by remember(state.selectedMachine.id) { mutableStateOf("10") }
+  val weight = state.trainingWeightInput ?: state.currentTrainingWeight().toString()
+  val reps = state.trainingRepsInput
   var restSeconds by remember(state.restDurationSeconds) { mutableStateOf(state.restDurationSeconds.toString()) }
   var showAddMachineDialog by remember { mutableStateOf(false) }
   var editingSet by remember { mutableStateOf<WorkoutSet?>(null) }
@@ -835,16 +835,16 @@ private fun TrainingScreen(state: AppState, vm: AppViewModel) {
           NumberInputStepper(
             title = "重量 (${state.weightUnit.label})",
             value = weight,
-            onValueChange = { weight = it },
-            minus = { weight = ((weight.toIntOrNull() ?: 0) - 5).coerceAtLeast(0).toString() },
-            plus = { weight = ((weight.toIntOrNull() ?: 0) + 5).toString() },
+            onValueChange = vm::setTrainingWeightInput,
+            minus = { vm.setTrainingWeightInput(((weight.toIntOrNull() ?: 0) - 5).coerceAtLeast(0).toString()) },
+            plus = { vm.setTrainingWeightInput(((weight.toIntOrNull() ?: 0) + 5).toString()) },
           )
           NumberInputStepper(
             title = "回数",
             value = reps,
-            onValueChange = { reps = it },
-            minus = { reps = ((reps.toIntOrNull() ?: 0) - 1).coerceAtLeast(0).toString() },
-            plus = { reps = ((reps.toIntOrNull() ?: 0) + 1).toString() },
+            onValueChange = vm::setTrainingRepsInput,
+            minus = { vm.setTrainingRepsInput(((reps.toIntOrNull() ?: 0) - 1).coerceAtLeast(0).toString()) },
+            plus = { vm.setTrainingRepsInput(((reps.toIntOrNull() ?: 0) + 1).toString()) },
           )
         }
         Spacer(Modifier.weight(1f))

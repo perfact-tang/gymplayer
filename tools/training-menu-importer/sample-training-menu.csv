@@ -1,5 +1,6 @@
 id,number,name,bodyPart,icon,targetSets,defaultWeight,imageStorageUrl,updatedAt,name_ja,name_zh,name_en,name_ko,bodyPart_ja,bodyPart_zh,bodyPart_en,bodyPart_ko
 machine-1,1,サイドレイズ,肩,💪,3,65,gs://gymplayer-2bc5b.firebasestorage.app/gym/サイドレイズ.png,,サイドレイズ,侧平举,Lateral Raise,사이드 레이즈,肩,肩部,Shoulders,어깨
+machine-4,4,ショルダープレス,肩,💪,3,90,gs://gymplayer-2bc5b.firebasestorage.app/gym/ショルダープレス.png,,ショルダープレス,肩部推举,Shoulder Press,어깨 프레스,肩,肩部,Shoulders,어깨
 machine-5,5,インクラインプレス,胸,🦅,3,50,gs://gymplayer-2bc5b.firebasestorage.app/gym/インクラインプレス.png,,インクラインプレス,上斜推胸,Incline Press,인클라인 프레스,胸,胸部,Chest,가슴
 machine-8,8,チェストプレス,胸,🦅,3,190,gs://gymplayer-2bc5b.firebasestorage.app/gym/チェストプレス.png,,チェストプレス,坐姿推胸,Chest Press,체스트 프레스,胸,胸部,Chest,가슴
 machine-11a,11a,ペックフライ,胸,🦅,3,90,gs://gymplayer-2bc5b.firebasestorage.app/gym/ペックフライ.png,,ペックフライ,蝴蝶机夹胸,Pec Fly,펙 덱 플라이,胸,胸部,Chest,가슴
@@ -14,3 +15,4 @@ machine-37,37,アームカール,腕,💪,3,60,gs://gymplayer-2bc5b.firebasestor
 machine-39,39,プッシュダウン,腕,💪,3,150,gs://gymplayer-2bc5b.firebasestorage.app/gym/プッシュダウン.png,,プッシュダウン,绳索下压,Pushdown,푸시 다운,腕,手臂,Arms,팔
 machine-44,44,アブドミナル,腹,🍫,3,150,gs://gymplayer-2bc5b.firebasestorage.app/gym/アブドミナル.png,,アブドミナル,卷腹机,Abdominal Crunch,앱도미널,腹,腹部,Abs,복근
 machine-45,45,ロータリートルソー,腹,🍫,3,50,gs://gymplayer-2bc5b.firebasestorage.app/gym/ロータリートルソー.png,,ロータリートルソー,旋转扭腰机,Rotary Torso,로터리 토르소,腹,腹部,Abs,복근
+machine-65,65,ケーブルラットプルダウン,胸,🦅,3,130,gs://gymplayer-2bc5b.firebasestorage.app/gym/ケーブルラットプルダウン.png,,ケーブルラットプルダウン,滑輪下拉,Cable Lat Pulldown,케이블 랫풀다운,胸,胸部,Chest,가슴

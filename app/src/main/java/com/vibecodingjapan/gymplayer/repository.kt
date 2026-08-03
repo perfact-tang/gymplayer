@@ -366,7 +366,13 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     viewModelScope.launch { repository.savedSets.collect { sets -> _state.update { it.copy(savedSets = sets).withPreviousMenuDefault() } } }
     viewModelScope.launch { repository.playlists.collect { playlists -> _state.update { it.copy(playlists = playlists) } } }
     viewModelScope.launch { repository.allTracks.collect { tracks -> _state.update { it.copy(tracks = tracks) } } }
-    viewModelScope.launch { repository.weightUnit.collect { unit -> _state.update { it.copy(weightUnit = unit) } } }
+    viewModelScope.launch {
+      repository.weightUnit.collect { unit ->
+        _state.update { current ->
+          if (current.weightUnit == unit) current else current.copy(weightUnit = unit, trainingWeightInput = null)
+        }
+      }
+    }
     viewModelScope.launch { repository.restVoiceVolume.collect { volume -> _state.update { it.copy(restVoiceVolume = volume) } } }
     viewModelScope.launch { repository.restAlarmVolume.collect { volume -> _state.update { it.copy(restAlarmVolume = volume) } } }
     viewModelScope.launch { repository.language.collect { language -> _state.update { it.copy(language = language) } } }
@@ -404,8 +410,26 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
   }
 
   fun selectMachine(machine: Machine) {
-    _state.update { it.copy(selectedMachine = machine) }
+    _state.update { current ->
+      if (current.selectedMachine.id == machine.id) {
+        current
+      } else {
+        current.copy(
+          selectedMachine = machine,
+          trainingWeightInput = null,
+          trainingRepsInput = "10",
+        )
+      }
+    }
     persistActiveWorkoutDraft()
+  }
+
+  fun setTrainingWeightInput(weight: String) {
+    _state.update { it.copy(trainingWeightInput = weight) }
+  }
+
+  fun setTrainingRepsInput(reps: String) {
+    _state.update { it.copy(trainingRepsInput = reps) }
   }
 
   fun toggleWorkoutMachine(machine: Machine, checked: Boolean) {
@@ -426,6 +450,8 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
       current.copy(
         selectedWorkoutMachineIds = (current.selectedWorkoutMachineIds + machine.id).distinct(),
         selectedMachine = machine,
+        trainingWeightInput = null,
+        trainingRepsInput = "10",
       )
     }
     persistActiveWorkoutDraft()
@@ -491,6 +517,8 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
         workoutSets = emptyList(),
         workoutStartedAt = LocalDateTime.now(),
         selectedMachine = workoutMachines.first(),
+        trainingWeightInput = null,
+        trainingRepsInput = "10",
         restRemaining = 0,
         restDurationSeconds = 50,
         isRestAlarmRinging = false,
@@ -710,8 +738,8 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     if (!canCompleteSet) return false
 
     completeSet(
-      weight = displayWeightFromLb(defaultWeightLbForMachine(machine, current.sessions, current.savedSets), current.weightUnit),
-      reps = 10,
+      weight = current.currentTrainingWeight(),
+      reps = current.currentTrainingReps(),
       restSeconds = current.restDurationSeconds,
     )
     return true
@@ -918,6 +946,8 @@ data class AppState(
   val workoutStartedAt: LocalDateTime? = null,
   val selectedWorkoutMachineIds: List<String> = emptyList(),
   val selectedMachine: Machine = Machine("none", "", "", "", "", 0, 0),
+  val trainingWeightInput: String? = null,
+  val trainingRepsInput: String = "10",
   val restRemaining: Int = 0,
   val restDurationSeconds: Int = 50,
   val restStartAnnouncementId: Int = 0,
@@ -936,6 +966,12 @@ data class AppState(
   val hasCompletedWorkoutToday: Boolean
     get() = sessions.any { it.date == LocalDate.now() }
 }
+
+internal fun AppState.currentTrainingWeight(): Int =
+  trainingWeightInput?.let { it.toIntOrNull() ?: 0 }
+    ?: displayWeightFromLb(defaultWeightLbForMachine(selectedMachine, sessions, savedSets), weightUnit)
+
+internal fun AppState.currentTrainingReps(): Int = trainingRepsInput.toIntOrNull() ?: 0
 
 private fun AppState.withPreviousMenuDefault(): AppState {
   if (screen != Screen.TrainingMenu) return this
