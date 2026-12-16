@@ -43,7 +43,7 @@ class GymRepository(private val context: Context) {
   private val db =
     Room.databaseBuilder(context, GymPlayerDatabase::class.java, "gymplayer.db")
       .fallbackToDestructiveMigration(false)
-      .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+      .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
       .build()
   private val dao = db.dao()
   private val uidKey = stringPreferencesKey("uid")
@@ -78,7 +78,29 @@ class GymRepository(private val context: Context) {
   val machines: Flow<List<Machine>> =
     dao.machines().map { rows ->
       rows.map {
-        Machine(it.id, it.number, it.name, it.bodyPart, it.icon, it.targetSets, it.defaultWeight, it.imageStorageUrl, it.localImagePath, it.updatedAt, it.nameZh, it.nameEn, it.nameKo, it.bodyPartZh, it.bodyPartEn, it.bodyPartKo)
+        Machine(
+          id = it.id,
+          number = it.number,
+          name = it.name,
+          bodyPart = it.bodyPart,
+          icon = it.icon,
+          targetSets = it.targetSets,
+          defaultWeight = it.defaultWeight,
+          imageStorageUrl = it.imageStorageUrl,
+          localImagePath = it.localImagePath,
+          updatedAt = it.updatedAt,
+          nameZh = it.nameZh,
+          nameEn = it.nameEn,
+          nameKo = it.nameKo,
+          bodyPartZh = it.bodyPartZh,
+          bodyPartEn = it.bodyPartEn,
+          bodyPartKo = it.bodyPartKo,
+          category = MachineCategory.fromCode(it.category),
+          description = it.description,
+          descriptionZh = it.descriptionZh,
+          descriptionEn = it.descriptionEn,
+          descriptionKo = it.descriptionKo,
+        )
       }
     }
 
@@ -279,6 +301,11 @@ class GymRepository(private val context: Context) {
               bodyPartZh = doc.translation("zh-CN", "bodyPart"),
               bodyPartEn = doc.translation("en", "bodyPart"),
               bodyPartKo = doc.translation("ko", "bodyPart"),
+              category = MachineCategory.fromCode(doc.getString("category")).code,
+              description = doc.translation("ja", "description").ifBlank { (doc.getString("description") ?: "").trim() },
+              descriptionZh = doc.translation("zh-CN", "description"),
+              descriptionEn = doc.translation("en", "description"),
+              descriptionKo = doc.translation("ko", "description"),
             )
           }
         dao.clearMachines()
@@ -305,7 +332,7 @@ class GymRepository(private val context: Context) {
     }
   }
 
-  private fun isOnline(): Boolean {
+  internal fun isOnline(): Boolean {
     val manager = context.getSystemService(ConnectivityManager::class.java)
     val network = manager.activeNetwork ?: return false
     val caps = manager.getNetworkCapabilities(network) ?: return false
@@ -388,6 +415,60 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
         current.copy(screen = Screen.Training)
       } else {
         current.copy(screen = screen).withPreviousMenuDefault()
+      }
+    }
+  }
+
+  fun isNetworkAvailable(): Boolean = repository.isOnline()
+
+  fun openWebStudio() {
+    if (!repository.isOnline()) {
+      _state.update {
+        it.copy(
+          offlineNoticeVisible = true,
+          message = "この機能にはインターネット接続が必要です。ネットワーク環境のある場所でご利用ください。",
+        )
+      }
+      return
+    }
+    _state.update { it.copy(offlineNoticeVisible = false, screen = Screen.WebStudio) }
+  }
+
+  fun dismissOfflineNotice() {
+    _state.update { it.copy(offlineNoticeVisible = false) }
+  }
+
+  fun openTrainingMenu(category: MachineCategory) {
+    _state.update { current ->
+      if (!current.session.loggedIn) {
+        current.copy(trainingMenuCategory = category, screen = Screen.Settings)
+      } else if (current.hasActiveWorkout && current.trainingMenuCategory == category) {
+        current.copy(screen = Screen.Training)
+      } else {
+        val keepSelection = current.workoutSets.isNotEmpty()
+        current
+          .copy(
+            trainingMenuCategory = category,
+            selectedWorkoutMachineIds = if (keepSelection) current.selectedWorkoutMachineIds else emptyList(),
+            screen = Screen.TrainingMenu,
+          )
+          .withPreviousMenuDefault()
+      }
+    }
+  }
+
+  fun selectTrainingMenuCategory(category: MachineCategory) {
+    _state.update { current ->
+      if (current.trainingMenuCategory == category) {
+        current
+      } else {
+        val keepSelection = current.workoutSets.isNotEmpty()
+        current
+          .copy(
+            trainingMenuCategory = category,
+            selectedWorkoutMachineIds = if (keepSelection) current.selectedWorkoutMachineIds else emptyList(),
+          )
+          .withPreviousMenuDefault()
       }
     }
   }
@@ -934,9 +1015,11 @@ data class AppState(
   val playbackDurationMs: Long = 0,
   val playbackMode: PlaybackMode = PlaybackMode.PlaylistLoop,
   val screen: Screen = Screen.Home,
+  val trainingMenuCategory: MachineCategory = MachineCategory.GYM,
   val historyEditSessionId: String = "",
   val bodyCheck: BodyCheck = BodyCheck(),
   val message: String = "",
+  val offlineNoticeVisible: Boolean = false,
   val syncDialog: SyncDialogState? = null,
   val weightUnit: WeightUnit = WeightUnit.LB,
   val restVoiceVolume: Float = 1f,
@@ -960,6 +1043,15 @@ data class AppState(
   val workoutMachines: List<Machine>
     get() = machines.filter { selectedWorkoutMachineIds.contains(it.id) }
 
+  val machinesForActiveCategory: List<Machine>
+    get() = machines.filter { it.category == trainingMenuCategory }
+
+  val gymMachinesCount: Int
+    get() = machines.count { it.category == MachineCategory.GYM }
+
+  val homeMachinesCount: Int
+    get() = machines.count { it.category == MachineCategory.HOME }
+
   val hasActiveWorkout: Boolean
     get() = selectedWorkoutMachineIds.isNotEmpty() || workoutSets.isNotEmpty()
 
@@ -976,15 +1068,21 @@ internal fun AppState.currentTrainingReps(): Int = trainingRepsInput.toIntOrNull
 private fun AppState.withPreviousMenuDefault(): AppState {
   if (screen != Screen.TrainingMenu) return this
   if (selectedWorkoutMachineIds.isNotEmpty() || workoutSets.isNotEmpty()) return this
-  val lastSession = sessions.maxByOrNull { it.startedAt } ?: return this
+  val categoryMachines = machinesForActiveCategory
+  if (categoryMachines.isEmpty()) return this
+  val categoryIds = categoryMachines.map { it.id }.toSet()
+  val lastSession =
+    sessions
+      .sortedByDescending { it.startedAt }
+      .firstOrNull { session -> savedSets.any { it.sessionId == session.id && it.machineId in categoryIds } }
+      ?: return this
   val previousMachineIds =
     savedSets
-      .filter { it.sessionId == lastSession.id }
+      .filter { it.sessionId == lastSession.id && it.machineId in categoryIds }
       .map { it.machineId }
       .distinct()
-      .filter { id -> machines.any { it.id == id } }
   if (previousMachineIds.isEmpty()) return this
-  val firstMachine = machines.firstOrNull { it.id == previousMachineIds.first() } ?: selectedMachine
+  val firstMachine = categoryMachines.firstOrNull { it.id == previousMachineIds.first() } ?: selectedMachine
   return copy(selectedWorkoutMachineIds = previousMachineIds, selectedMachine = firstMachine)
 }
 
@@ -992,7 +1090,30 @@ private fun androidx.lifecycle.ViewModel.launchSafe(block: suspend () -> Unit) {
   viewModelScope.launch { block() }
 }
 
-private fun Machine.toEntity() = MachineEntity(id, number, name, bodyPart, icon, targetSets, defaultWeight, imageStorageUrl, localImagePath, updatedAt, nameZh, nameEn, nameKo, bodyPartZh, bodyPartEn, bodyPartKo)
+private fun Machine.toEntity() =
+  MachineEntity(
+    id = id,
+    number = number,
+    name = name,
+    bodyPart = bodyPart,
+    icon = icon,
+    targetSets = targetSets,
+    defaultWeight = defaultWeight,
+    imageStorageUrl = imageStorageUrl,
+    localImagePath = localImagePath,
+    updatedAt = updatedAt,
+    nameZh = nameZh,
+    nameEn = nameEn,
+    nameKo = nameKo,
+    bodyPartZh = bodyPartZh,
+    bodyPartEn = bodyPartEn,
+    bodyPartKo = bodyPartKo,
+    category = category.code,
+    description = description,
+    descriptionZh = descriptionZh,
+    descriptionEn = descriptionEn,
+    descriptionKo = descriptionKo,
+  )
 private fun Playlist.toEntity() = PlaylistEntity(id, name, folderUri, createdAt)
 private fun Track.toEntity() = TrackEntity(id, playlistId, uri, title, artist, durationMs, orderIndex)
 private fun ActiveWorkoutDraft.toEntity() =

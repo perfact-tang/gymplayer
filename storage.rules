@@ -1,0 +1,31 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidMachineImage() {
+      return request.resource != null &&
+        request.resource.size < 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+    }
+
+    match /machines/{fileName} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && isValidMachineImage();
+      allow delete: if isAuthenticated();
+    }
+
+    match /gym/{fileName} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && isValidMachineImage();
+      allow delete: if isAuthenticated();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,365 @@
+/* GymPlayer Companion — Warm Editorial Athletic Theme */
+
+:root {
+  --bg-paper: #F4F0E8;
+  --bg-paper-deep: #EAE4D8;
+  --surface-card: #FFFDF9;
+  --surface-elevated: #FFFFFF;
+  --surface-inset: #ECE7DD;
+  --border-warm: #E3DCCF;
+  --border-strong: #D3C9B8;
+  --ink-primary: #1C1917;
+  --ink-secondary: #57534E;
+  --ink-muted: #78716C;
+  --accent-orange: #EA580C;
+  --accent-orange-bright: #F97316;
+  --accent-green: #059669;
+  --accent-green-bright: #10B981;
+  --accent-amber: #D97706;
+  --accent-rose: #E11D48;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  scroll-behavior: smooth;
+  font-family: 'Plus Jakarta Sans', 'Noto Sans SC', 'Noto Sans JP', 'Noto Sans KR', system-ui, -apple-system, sans-serif;
+  background-color: var(--bg-paper);
+  color: var(--ink-primary);
+}
+
+body {
+  background-color: var(--bg-paper);
+  background-image:
+    radial-gradient(ellipse 90% 50% at 15% -10%, rgba(249, 115, 22, 0.10), transparent 60%),
+    radial-gradient(ellipse 80% 45% at 88% -5%, rgba(16, 185, 129, 0.10), transparent 58%),
+    radial-gradient(rgba(120, 113, 108, 0.11) 0.75px, transparent 0.75px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
+  min-height: 100dvh;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile Multi-Layer Cards (Anti-Flat Editorial Depth) */
+.editorial-card {
+  background: linear-gradient(180deg, #FFFFFF 0%, #FDFBF7 100%);
+  border: 1px solid var(--border-warm);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 1px 2px rgba(28, 25, 23, 0.04),
+    0 10px 26px -10px rgba(28, 25, 23, 0.10),
+    0 20px 38px -22px rgba(28, 25, 23, 0.08);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.editorial-card-hover:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 4px 10px rgba(28, 25, 23, 0.06),
+    0 18px 34px -12px rgba(28, 25, 23, 0.14);
+}
+
+/* Recessed Well */
+.tactile-well {
+  background: linear-gradient(180deg, #E9E3D7 0%, #EFEAE0 100%);
+  border: 1px solid rgba(168, 158, 142, 0.32);
+  box-shadow:
+    inset 0 2px 5px rgba(28, 25, 23, 0.07),
+    0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+/* Tactile Raised Pill / Chip */
+.tactile-pill {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F7F3EC 100%);
+  border: 1px solid var(--border-warm);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 2px 5px rgba(28, 25, 23, 0.06);
+  transition: all 160ms ease;
+}
+
+.tactile-pill:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 4px 10px rgba(28, 25, 23, 0.09);
+}
+
+.tactile-pill:active {
+  transform: translateY(0px);
+  box-shadow: inset 0 2px 4px rgba(28, 25, 23, 0.08);
+}
+
+/* Primary Athletic Orange Tactile Button */
+.btn-orange {
+  background: linear-gradient(180deg, #FB8224 0%, #EA580C 100%);
+  color: #FFFFFF;
+  border: 1px solid #C2410C;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 3px 0 #B83D09,
+    0 8px 18px -4px rgba(234, 88, 12, 0.38);
+  transition: all 140ms ease;
+}
+
+.btn-orange:hover {
+  filter: brightness(1.04);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 4px 0 #B83D09,
+    0 12px 22px -4px rgba(234, 88, 12, 0.44);
+}
+
+.btn-orange:active {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 2px 4px rgba(124, 45, 18, 0.25),
+    0 1px 0 #B83D09,
+    0 3px 8px -2px rgba(234, 88, 12, 0.32);
+}
+
+/* Vitality Emerald Tactile Button */
+.btn-green {
+  background: linear-gradient(180deg, #10B981 0%, #059669 100%);
+  color: #FFFFFF;
+  border: 1px solid #047857;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 3px 0 #046C4E,
+    0 8px 18px -4px rgba(5, 150, 105, 0.35);
+  transition: all 140ms ease;
+}
+
+.btn-green:hover {
+  filter: brightness(1.04);
+  transform: translateY(-1px);
+}
+
+.btn-green:active {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 2px 4px rgba(6, 78, 59, 0.25),
+    0 1px 0 #046C4E;
+}
+
+/* Charcoal Editorial Button */
+.btn-ink {
+  background: linear-gradient(180deg, #292524 0%, #1C1917 100%);
+  color: #FFFDF9;
+  border: 1px solid #0C0A09;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 3px 0 #0C0A09,
+    0 8px 16px -4px rgba(28, 25, 23, 0.28);
+  transition: all 140ms ease;
+}
+
+.btn-ink:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+.btn-ink:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #0C0A09;
+}
+
+/* Top Glass Header */
+.warm-glass-header {
+  background: rgba(250, 247, 240, 0.84);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border-bottom: 1px solid rgba(211, 201, 184, 0.65);
+  box-shadow: 0 4px 20px -8px rgba(28, 25, 23, 0.08);
+}
+
+/* Mobile Floating Bottom Nav */
+.mobile-dock {
+  background: rgba(255, 253, 249, 0.92);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border: 1px solid rgba(211, 201, 184, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 14px 36px -6px rgba(28, 25, 23, 0.20),
+    0 4px 12px -2px rgba(28, 25, 23, 0.08);
+}
+
+/* Calendar Day Tiles */
+.cal-day {
+  position: relative;
+  border-radius: 16px;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease, border-color 150ms ease;
+}
+
+.cal-day-checked {
+  background: linear-gradient(155deg, #ECFDF5 0%, #D1FAE5 100%);
+  border: 1.5px solid #34D399;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 4px 12px -4px rgba(5, 150, 105, 0.24);
+}
+
+.cal-day-missed {
+  background: linear-gradient(180deg, #F5F1EA 0%, #EFEAE1 100%);
+  border: 1px dashed rgba(225, 29, 72, 0.26);
+  box-shadow: inset 0 1px 3px rgba(28, 25, 23, 0.04);
+}
+
+.cal-day-future {
+  background: linear-gradient(180deg, #FFFFFF 0%, #FAF7F1 100%);
+  border: 1px solid #EBE4D8;
+}
+
+.cal-day-today {
+  border: 2px solid var(--accent-orange) !important;
+  box-shadow:
+    0 0 0 3px rgba(249, 115, 22, 0.14),
+    0 6px 14px -4px rgba(234, 88, 12, 0.22);
+}
+
+.cal-day-selected {
+  transform: translateY(-2px) scale(1.02);
+  outline: 2.5px solid #1C1917;
+  outline-offset: 2px;
+  z-index: 2;
+}
+
+.cal-day:hover {
+  transform: translateY(-2px);
+}
+
+/* Tactile Form Inputs */
+.editorial-input {
+  background: #FFFFFF;
+  border: 1.5px solid #DDD5C7;
+  box-shadow: inset 0 2px 4px rgba(28, 25, 23, 0.04);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.editorial-input:focus {
+  outline: none;
+  border-color: var(--accent-orange);
+  box-shadow:
+    inset 0 1px 2px rgba(28, 25, 23, 0.03),
+    0 0 0 3px rgba(249, 115, 22, 0.16);
+}
+
+/* Editorial Magazine Ribbon Accent */
+.mag-stripe {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(234, 88, 12, 0.10),
+    rgba(234, 88, 12, 0.10) 6px,
+    rgba(16, 185, 129, 0.08) 6px,
+    rgba(16, 185, 129, 0.08) 12px
+  );
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(120, 113, 108, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 113, 108, 0.45);
+}
+
+/* Subtle Animations */
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-enter {
+  animation: fadeSlideUp 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Safe area bottom padding for mobile dock */
+.pb-dock {
+  padding-bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Dark Editorial Anatomy Studio Card (High-Impact Visual Anchor in Reports) */
+.anatomy-studio {
+  background-color: #161412;
+  background-image:
+    radial-gradient(ellipse 65% 55% at 12% 0%, rgba(234, 88, 12, 0.22), transparent 62%),
+    radial-gradient(ellipse 60% 50% at 92% 100%, rgba(16, 185, 129, 0.16), transparent 60%),
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 20px 44px -16px rgba(28, 25, 23, 0.42),
+    0 6px 18px -6px rgba(28, 25, 23, 0.25);
+}
+
+.muscle-zone {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.muscle-zone:hover {
+  filter: brightness(1.16) !important;
+}
+
+/* Category Hero Cards */
+.category-tab-active-gym {
+  background: linear-gradient(145deg, #1C1917 0%, #292524 100%);
+  color: #FFFDF9;
+  border: 1px solid #0C0A09;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
+    0 12px 24px -10px rgba(28, 25, 23, 0.35);
+}
+
+.category-tab-active-home {
+  background: linear-gradient(145deg, #065F46 0%, #059669 100%);
+  color: #FFFFFF;
+  border: 1px solid #047857;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 12px 24px -10px rgba(5, 150, 105, 0.38);
+}
+
+/* Print Report Optimization */
+@media print {
+  header,
+  nav,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+  }
+  .editorial-card {
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+}

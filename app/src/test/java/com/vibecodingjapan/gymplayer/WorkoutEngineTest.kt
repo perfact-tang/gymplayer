@@ -85,4 +85,17 @@ class WorkoutEngineTest {
 
     assertEquals(200, state.currentTrainingWeight())
   }
+
+  @Test
+  fun activeCategoryFiltersGymAndHomeMachinesSeparately() {
+    val gymMachine = Machine("m1", "8", "チェストプレス", "胸", "🦅", category = MachineCategory.GYM)
+    val homeMachine = Machine("h1", "101", "ダンベルフロアプレス", "胸", "🏠", category = MachineCategory.HOME)
+    val gymState = AppState(machines = listOf(gymMachine, homeMachine), trainingMenuCategory = MachineCategory.GYM)
+    val homeState = gymState.copy(trainingMenuCategory = MachineCategory.HOME)
+
+    assertEquals(listOf(gymMachine), gymState.machinesForActiveCategory)
+    assertEquals(listOf(homeMachine), homeState.machinesForActiveCategory)
+    assertEquals(MachineCategory.HOME, MachineCategory.fromCode("home"))
+    assertEquals(MachineCategory.GYM, MachineCategory.fromCode(null))
+  }
 }

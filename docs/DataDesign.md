@@ -70,13 +70,15 @@ Example machine document:
 ```json
 {
   "number": "11a",
+  "category": "gym",
   "name": "チェストプレス",
   "bodyPart": "胸部",
+  "description": "シート高さを胸の中央に合わせ、肩甲骨を寄せて押し出す。",
   "translations": {
-    "ja": {"name": "チェストプレス", "bodyPart": "胸部"},
-    "zh-CN": {"name": "坐姿推胸", "bodyPart": "胸部"},
-    "en": {"name": "Chest Press", "bodyPart": "Chest"},
-    "ko": {"name": "체스트 프레스", "bodyPart": "가슴"}
+    "ja": {"name": "チェストプレス", "bodyPart": "胸部", "description": "シート高さを胸の中央に合わせ、肩甲骨を寄せて押し出す。"},
+    "zh-CN": {"name": "坐姿推胸", "bodyPart": "胸部", "description": "调节座椅对齐胸中束，沉肩发力。"},
+    "en": {"name": "Chest Press", "bodyPart": "Chest", "description": "Align handles with mid-chest and press smoothly."},
+    "ko": {"name": "체스트 프레스", "bodyPart": "가슴", "description": "시트를 가슴 중앙에 맞추고 밀어냅니다."}
   },
   "icon": "machine_chest_press",
   "targetSets": 3,
@@ -85,6 +87,8 @@ Example machine document:
   "updatedAt": 1783242000000
 }
 ```
+
+`category` distinguishes Gym machines (`"gym"`, default for legacy documents) from Home workout equipment (`"home"`).
 
 Machine images are stored in Firebase Storage. `imageStorageUrl` keeps the canonical `gs://` URL for the image object so the app can resolve it through Firebase Storage SDKs.
 

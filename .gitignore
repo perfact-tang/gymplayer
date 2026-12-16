@@ -27,5 +27,6 @@ replay_pid*
 .kotlin/
 keys/
 google-services.json
+web/js/firebase-local-config.js
 .DS_Store
 node_modules/

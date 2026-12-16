@@ -13,10 +13,22 @@ class LocalizationTest {
 
   @Test
   fun machineTranslationFallsBackToJapanese() {
-    val machine = Machine(id = "m1", number = "1", name = "チェストプレス", bodyPart = "胸", icon = "🏋", nameZh = "坐姿推胸")
+    val machine =
+      Machine(
+        id = "m1",
+        number = "1",
+        name = "チェストプレス",
+        bodyPart = "胸",
+        icon = "🏋",
+        nameZh = "坐姿推胸",
+        description = "肩を下げて押す",
+        descriptionZh = "沉肩推胸",
+      )
     assertEquals("坐姿推胸", machine.localizedName(AppLanguage.CHINESE))
     assertEquals("チェストプレス", machine.localizedName(AppLanguage.ENGLISH))
     assertEquals("胸", machine.localizedBodyPart(AppLanguage.KOREAN))
+    assertEquals("沉肩推胸", machine.localizedDescription(AppLanguage.CHINESE))
+    assertEquals("肩を下げて押す", machine.localizedDescription(AppLanguage.ENGLISH))
   }
 
   @Test

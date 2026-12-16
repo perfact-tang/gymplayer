@@ -33,6 +33,11 @@ data class MachineEntity(
   val bodyPartZh: String,
   val bodyPartEn: String,
   val bodyPartKo: String,
+  val category: String = "gym",
+  val description: String = "",
+  val descriptionZh: String = "",
+  val descriptionEn: String = "",
+  val descriptionKo: String = "",
 )
 
 @Entity(tableName = "workout_sessions")
@@ -178,7 +183,7 @@ interface GymPlayerDao {
 
 @Database(
   entities = [UserSessionEntity::class, MachineEntity::class, WorkoutSessionEntity::class, WorkoutSetEntity::class, ActiveWorkoutDraftEntity::class, DeletedWorkoutSessionEntity::class, PlaylistEntity::class, TrackEntity::class],
-  version = 7,
+  version = 8,
   exportSchema = false,
 )
 abstract class GymPlayerDatabase : RoomDatabase() {
@@ -295,5 +300,16 @@ val MIGRATION_6_7 =
       db.execSQL("ALTER TABLE machines ADD COLUMN bodyPartZh TEXT NOT NULL DEFAULT ''")
       db.execSQL("ALTER TABLE machines ADD COLUMN bodyPartEn TEXT NOT NULL DEFAULT ''")
       db.execSQL("ALTER TABLE machines ADD COLUMN bodyPartKo TEXT NOT NULL DEFAULT ''")
+    }
+  }
+
+val MIGRATION_7_8 =
+  object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+      db.execSQL("ALTER TABLE machines ADD COLUMN category TEXT NOT NULL DEFAULT 'gym'")
+      db.execSQL("ALTER TABLE machines ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+      db.execSQL("ALTER TABLE machines ADD COLUMN descriptionZh TEXT NOT NULL DEFAULT ''")
+      db.execSQL("ALTER TABLE machines ADD COLUMN descriptionEn TEXT NOT NULL DEFAULT ''")
+      db.execSQL("ALTER TABLE machines ADD COLUMN descriptionKo TEXT NOT NULL DEFAULT ''")
     }
   }

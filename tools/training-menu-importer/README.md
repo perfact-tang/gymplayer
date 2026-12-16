@@ -64,7 +64,7 @@ export GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/to/service-account.json
 or pass a service account JSON file directly:
 
 ```bash
-npm run import -- --csv sample-training-menu.csv --service-account ./src/keys/gymplayer-2bc5b-firebase-adminsdk-fbsvc-606ec218c8.json
+npm run import -- --csv sample-training-menu.csv --service-account ./src/keys/service-account.json
 ```
 
 ## Dry Run
@@ -101,5 +101,5 @@ npm run import -- --csv sample-training-menu.csv --project-id your-firebase-proj
 
 
 ```bash
-npm run import -- --csv sample-training-menu.csv --service-account src/keys/gymplayer-2bc5b-firebase-adminsdk-fbsvc-2510642a3b.json
+npm run import -- --csv sample-training-menu.csv --service-account ./src/keys/service-account.json
 ```

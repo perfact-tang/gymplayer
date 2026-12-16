@@ -22,6 +22,16 @@ enum class AppLanguage(val code: String, val displayName: String, val locale: Lo
 fun shouldUploadLanguage(localDirty: Boolean, remoteExists: Boolean, remoteCode: String?): Boolean =
   localDirty || !remoteExists || AppLanguage.entries.none { it.code == remoteCode }
 
+enum class MachineCategory(val code: String) {
+  GYM("gym"),
+  HOME("home");
+
+  companion object {
+    fun fromCode(code: String?): MachineCategory =
+      if (code.equals("home", ignoreCase = true)) HOME else GYM
+  }
+}
+
 data class Machine(
   val id: String,
   val number: String,
@@ -39,6 +49,11 @@ data class Machine(
   val bodyPartZh: String = "",
   val bodyPartEn: String = "",
   val bodyPartKo: String = "",
+  val category: MachineCategory = MachineCategory.GYM,
+  val description: String = "",
+  val descriptionZh: String = "",
+  val descriptionEn: String = "",
+  val descriptionKo: String = "",
 ) {
   fun localizedName(language: AppLanguage): String =
     when (language) {
@@ -54,6 +69,14 @@ data class Machine(
       AppLanguage.CHINESE -> bodyPartZh.ifBlank { bodyPart }
       AppLanguage.ENGLISH -> bodyPartEn.ifBlank { bodyPart }
       AppLanguage.KOREAN -> bodyPartKo.ifBlank { bodyPart }
+    }
+
+  fun localizedDescription(language: AppLanguage): String =
+    when (language) {
+      AppLanguage.JAPANESE -> description
+      AppLanguage.CHINESE -> descriptionZh.ifBlank { description }
+      AppLanguage.ENGLISH -> descriptionEn.ifBlank { description }
+      AppLanguage.KOREAN -> descriptionKo.ifBlank { description }
     }
 }
 
@@ -119,7 +142,7 @@ data class BodyResult(
   val visceralFat: String = "",
 )
 
-enum class Screen { Home, Music, TrainingMenu, BodyCheck, Training, FinishBody, History, HistoryEdit, Settings }
+enum class Screen { Home, Music, TrainingMenu, BodyCheck, Training, FinishBody, History, HistoryEdit, WebStudio, Settings }
 
 enum class SetStatus { Pending, Active, Resting, Complete }
 

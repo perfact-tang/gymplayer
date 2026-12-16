@@ -1,13 +1,209 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: machines
+// Document ID: machine-{number} (e.g. machine-11a) or slug
+// Fields:
+//   - number: string (required, 1..16 chars, starts with digits + optional letters)
+//   - category: string (optional, in ['gym', 'home'], defaults to 'gym')
+//   - name: string (required, 1..120 chars, Japanese canonical name)
+//   - bodyPart: string (required, 0..60 chars, Japanese canonical body part)
+//   - description: string (optional, 0..2000 chars, Japanese canonical description)
+//   - translations: map (optional, keys subset of ['ja', 'zh-CN', 'en', 'ko'])
+//       - each locale map: { name: string <= 120, bodyPart: string <= 60, description?: string <= 2000 }
+//   - icon: string (optional, 0..64 chars)
+//   - targetSets: number (required, 1..20)
+//   - defaultWeight: number (required, 0..2000, stored in lb)
+//   - imageStorageUrl: string | null (optional, 0..500 chars, empty or gs:// or https://)
+//   - updatedAt: number (required, epoch ms >= 0)
+//
+// Collection: users/{userId}/workoutSessions/{sessionId}
+// Owner-only private workout logs synced with GymPlayer Android App.
+// Fields:
+//   - uid: string (required, == userId or legacy 'local')
+//   - date: string (required, YYYY-MM-DD)
+//   - startedAt: string (required, ISO local datetime, <= 40 chars)
+//   - endedAt: string | null (optional, <= 40 chars)
+//   - systolic, diastolic, pulse: number | null (optional, physiological bounds)
+//   - weightKg, bodyFatPercent, muscleMassKg, bodyWaterPercent, bmi,
+//     basalMetabolism, visceralFat: number | null (optional, physiological bounds)
+//   - sets: list (optional, <= 200 entries)
+//   - syncedAt: number (optional, >= 0)
+//   - notes: string | null (optional, <= 1000 chars)
+//
+// Collection: users/{userId}/settings/{settingId}
+// Owner-only app & web preferences (e.g. settings/app).
+// Fields:
+//   - languageCode: string (optional, in ['ja', 'zh-CN', 'en', 'ko'])
+//   - weightUnit: string (optional, in ['LB', 'KG', 'lb', 'kg'])
+//   - weeklyGoalDays: number (optional, 1..7)
+//   - updatedAt: timestamp | number (optional)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function uidUnchanged(userId) {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == userId ||
+        request.resource.data.uid == 'local';
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        !('uid' in resource.data) ||
+        request.resource.data.uid == resource.data.uid ||
+        (resource.data.uid == 'local' && request.resource.data.uid == request.auth.uid);
+    }
+
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNullableNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidImageUrl(url) {
+      return url == null ||
+        (url is string && url.size() <= 500 &&
+          (url == '' ||
+           url.matches('^gs://[a-zA-Z0-9._-]+/.*') ||
+           url.matches('^https://.*')));
+    }
+
+    function isValidLocaleEntry(entry) {
+      return entry is map &&
+        entry.keys().hasOnly(['name', 'bodyPart', 'description']) &&
+        (!('name' in entry) || (entry.name is string && entry.name.size() <= 120)) &&
+        (!('bodyPart' in entry) || (entry.bodyPart is string && entry.bodyPart.size() <= 60)) &&
+        (!('description' in entry) || entry.description == null || (entry.description is string && entry.description.size() <= 2000));
+    }
+
+    function isValidTranslations(translations) {
+      return translations is map &&
+        translations.keys().hasOnly(['ja', 'zh-CN', 'en', 'ko']) &&
+        (!('ja' in translations) || isValidLocaleEntry(translations['ja'])) &&
+        (!('zh-CN' in translations) || isValidLocaleEntry(translations['zh-CN'])) &&
+        (!('en' in translations) || isValidLocaleEntry(translations['en'])) &&
+        (!('ko' in translations) || isValidLocaleEntry(translations['ko']));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidMachine(data) {
+      return hasRequiredFields(['number', 'name', 'bodyPart', 'targetSets', 'defaultWeight', 'updatedAt']) &&
+        hasOnlyAllowedFields([
+          'number', 'category', 'name', 'bodyPart', 'description', 'translations',
+          'icon', 'targetSets', 'defaultWeight', 'imageStorageUrl', 'updatedAt'
+        ]) &&
+        data.number is string && data.number.size() >= 1 && data.number.size() <= 16 &&
+        data.number.matches('^[0-9]+[A-Za-z]*$') &&
+        (!('category' in data) || data.category in ['gym', 'home']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.bodyPart is string && data.bodyPart.size() <= 60 &&
+        isOptionalNullableString(data, 'description', 2000) &&
+        (!('translations' in data) || isValidTranslations(data.translations)) &&
+        isOptionalNullableString(data, 'icon', 64) &&
+        data.targetSets is number && data.targetSets >= 1 && data.targetSets <= 20 &&
+        data.defaultWeight is number && data.defaultWeight >= 0 && data.defaultWeight <= 2000 &&
+        (!('imageStorageUrl' in data) || isValidImageUrl(data.imageStorageUrl)) &&
+        data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    function isValidWorkoutSession(data, userId) {
+      return hasRequiredFields(['uid', 'date', 'startedAt']) &&
+        hasOnlyAllowedFields([
+          'uid', 'date', 'startedAt', 'endedAt',
+          'systolic', 'diastolic', 'pulse',
+          'weightKg', 'bodyFatPercent', 'muscleMassKg', 'bodyWaterPercent',
+          'bmi', 'basalMetabolism', 'visceralFat',
+          'sets', 'syncedAt', 'notes'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        uidUnchanged(userId) &&
+        data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.startedAt is string && data.startedAt.size() >= 10 && data.startedAt.size() <= 40 &&
+        isOptionalNullableString(data, 'endedAt', 40) &&
+        isOptionalNullableNumber(data, 'systolic', 0, 350) &&
+        isOptionalNullableNumber(data, 'diastolic', 0, 250) &&
+        isOptionalNullableNumber(data, 'pulse', 0, 300) &&
+        isOptionalNullableNumber(data, 'weightKg', 0, 500) &&
+        isOptionalNullableNumber(data, 'bodyFatPercent', 0, 100) &&
+        isOptionalNullableNumber(data, 'muscleMassKg', 0, 300) &&
+        isOptionalNullableNumber(data, 'bodyWaterPercent', 0, 100) &&
+        isOptionalNullableNumber(data, 'bmi', 0, 100) &&
+        isOptionalNullableNumber(data, 'basalMetabolism', 0, 10000) &&
+        isOptionalNullableNumber(data, 'visceralFat', 0, 100) &&
+        (!('sets' in data) || (data.sets is list && data.sets.size() <= 200)) &&
+        isOptionalNullableNumber(data, 'syncedAt', 0, 9999999999999) &&
+        isOptionalNullableString(data, 'notes', 1000);
+    }
+
+    function isValidUserSetting(data) {
+      return hasOnlyAllowedFields(['languageCode', 'weightUnit', 'weeklyGoalDays', 'updatedAt']) &&
+        (!('languageCode' in data) || data.languageCode in ['ja', 'zh-CN', 'en', 'ko']) &&
+        (!('weightUnit' in data) || data.weightUnit in ['LB', 'KG', 'lb', 'kg']) &&
+        isOptionalNullableNumber(data, 'weeklyGoalDays', 1, 7) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt is number);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId}/workoutSessions/{sessionId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidWorkoutSession(request.resource.data, userId);
+      allow update: if isOwner(userId) && isValidWorkoutSession(request.resource.data, userId) && uidNotModified();
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidUserSetting(request.resource.data);
+      allow delete: if isOwner(userId);
     }
 
     match /machines/{machineId} {
-      allow read: if request.auth != null;
-      allow write: if false;
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated() && isValidMachine(request.resource.data);
+      allow delete: if isAuthenticated();
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
