@@ -775,8 +775,9 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     val restDuration = restSeconds.coerceIn(1, 999)
     _state.update {
       val startsRest = nextSet < machine.targetSets
+      val updatedSets = it.workoutSets + set
       it.copy(
-        workoutSets = it.workoutSets + set,
+        workoutSets = updatedSets,
         restRemaining = if (startsRest) restDuration else 0,
         restDurationSeconds = restDuration,
         isRestAlarmRinging = false,
@@ -784,7 +785,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
         isPlaying = it.isPlaying,
         restStartAnnouncementId = if (startsRest) it.restStartAnnouncementId + 1 else it.restStartAnnouncementId,
         workoutCompleteAnnouncementId = if (startsRest) it.workoutCompleteAnnouncementId else it.workoutCompleteAnnouncementId + 1,
-        workoutCompleteSetCount = if (startsRest) it.workoutCompleteSetCount else nextSet,
+        workoutCompleteSetCount = if (startsRest) it.workoutCompleteSetCount else updatedSets.size,
       )
     }
     persistActiveWorkoutDraft()
@@ -832,6 +833,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
         it.copy(
           restRemaining = 0,
           isRestAlarmRinging = true,
+          restEndAnnouncementId = it.restEndAnnouncementId + 1,
           resumeMusicAfterAlarm = it.resumeMusicAfterAlarm,
           isPlaying = false,
         )
@@ -1034,6 +1036,7 @@ data class AppState(
   val restRemaining: Int = 0,
   val restDurationSeconds: Int = 50,
   val restStartAnnouncementId: Int = 0,
+  val restEndAnnouncementId: Int = 0,
   val workoutCompleteAnnouncementId: Int = 0,
   val workoutCompleteSetCount: Int = 0,
   val isRestAlarmRinging: Boolean = false,

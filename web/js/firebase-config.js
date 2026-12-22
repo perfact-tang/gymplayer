@@ -1,13 +1,13 @@
-// Firebase Web SDK via Firebase Hosting Reserved URLs (/__/firebase/)
+// Firebase Web SDK via official gstatic CDN ESM modules
 // No API keys or Firebase config are hardcoded in source control.
-// Firebase Hosting automatically serves the SDK modules and /__/firebase/init.json at runtime.
-import { initializeApp } from "/__/firebase/11.6.0/firebase-app.js";
+// Firebase Hosting automatically serves /__/firebase/init.json at runtime.
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
 import {
   getAuth,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
-} from "/__/firebase/11.6.0/firebase-auth.js";
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
 import {
   getFirestore,
   collection,
@@ -18,14 +18,14 @@ import {
   deleteDoc,
   onSnapshot,
   serverTimestamp,
-} from "/__/firebase/11.6.0/firebase-firestore.js";
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 import {
   getStorage,
   ref as storageRef,
   getDownloadURL,
   uploadBytesResumable,
   deleteObject,
-} from "/__/firebase/11.6.0/firebase-storage.js";
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-storage.js";
 
 async function loadFirebaseConfig() {
   const response = await fetch("/__/firebase/init.json", { cache: "no-store" });

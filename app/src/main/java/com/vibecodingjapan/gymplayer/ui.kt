@@ -1,6 +1,7 @@
 package com.vibecodingjapan.gymplayer.ui
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -104,19 +105,23 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.vibecodingjapan.gymplayer.AppLanguage
 import com.vibecodingjapan.gymplayer.AppState
 import com.vibecodingjapan.gymplayer.AppViewModel
 import com.vibecodingjapan.gymplayer.BodyCheck
 import com.vibecodingjapan.gymplayer.BodyResult
+import com.vibecodingjapan.gymplayer.GymMediaBridge
+import com.vibecodingjapan.gymplayer.GymMediaPlaybackService
 import com.vibecodingjapan.gymplayer.GymRepository
 import com.vibecodingjapan.gymplayer.Machine
 import com.vibecodingjapan.gymplayer.MachineCategory
@@ -220,7 +225,7 @@ class GymPlayerAndroidViewModel(application: Application) : AndroidViewModel(app
 @Composable
 fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
   val context = LocalContext.current
-  val player = remember { ExoPlayer.Builder(context).build() }
+  var player by remember { mutableStateOf<MediaController?>(null) }
   var restAnnouncementTts by remember { mutableStateOf<TextToSpeech?>(null) }
   var currentTime by remember { mutableStateOf(LocalTime.now()) }
   val appViewModel = viewModel.inner
@@ -250,44 +255,77 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
       tts.shutdown()
     }
   }
-  val mediaSession =
-    remember(player, appViewModel) {
-      MediaSession.Builder(context, player)
-        .setCallback(
-          object : MediaSession.Callback {
-            override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
-              val event = intent.mediaKeyEvent ?: return false
-              if (event.action != KeyEvent.ACTION_DOWN) return true
-              when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY -> appViewModel.handleMediaPlayPauseCommand(playingWhenNotResting = true)
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> appViewModel.setPlaying(false)
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                KeyEvent.KEYCODE_HEADSETHOOK -> appViewModel.handleMediaPlayPauseCommand()
-                KeyEvent.KEYCODE_MEDIA_NEXT -> appViewModel.playNextTrack()
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (event.repeatCount == 0) appViewModel.handleMediaPreviousCommand()
-                else -> return false
-              }
-              return true
-            }
-          },
-        )
-        .build()
+  DisposableEffect(context, appViewModel) {
+    GymMediaBridge.mediaButtonHandler = { intent ->
+      val event = intent.mediaKeyEvent
+      if (event == null) {
+        false
+      } else if (event.action != KeyEvent.ACTION_DOWN) {
+        true
+      } else {
+        when (event.keyCode) {
+          KeyEvent.KEYCODE_MEDIA_PLAY -> {
+            appViewModel.handleMediaPlayPauseCommand(playingWhenNotResting = true)
+            true
+          }
+          KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+            appViewModel.setPlaying(false)
+            true
+          }
+          KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+          KeyEvent.KEYCODE_HEADSETHOOK -> {
+            appViewModel.handleMediaPlayPauseCommand()
+            true
+          }
+          KeyEvent.KEYCODE_MEDIA_NEXT -> {
+            appViewModel.playNextTrack()
+            true
+          }
+          KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+            if (event.repeatCount == 0) appViewModel.handleMediaPreviousCommand()
+            true
+          }
+          else -> false
+        }
+      }
     }
-  DisposableEffect(Unit) {
+    val sessionToken = SessionToken(context, ComponentName(context, GymMediaPlaybackService::class.java))
+    val controllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
+    controllerFuture.addListener(
+      {
+        runCatching { controllerFuture.get() }.onSuccess { controller ->
+          player = controller
+        }
+      },
+      ContextCompat.getMainExecutor(context),
+    )
     onDispose {
-      mediaSession.release()
-      player.release()
+      GymMediaBridge.mediaButtonHandler = null
+      player = null
+      MediaController.releaseFuture(controllerFuture)
     }
   }
   DisposableEffect(player) {
+    val activePlayer = player ?: return@DisposableEffect onDispose {}
     val listener =
       object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
           if (playbackState == Player.STATE_ENDED) appViewModel.onTrackEnded()
         }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+          val current = appViewModel.state.value
+          if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST && current.isPlaying != playWhenReady) {
+            if (playWhenReady) {
+              appViewModel.handleMediaPlayPauseCommand(playingWhenNotResting = true)
+            } else {
+              appViewModel.setPlaying(false)
+            }
+          }
+        }
       }
-    player.addListener(listener)
-    onDispose { player.removeListener(listener) }
+    activePlayer.addListener(listener)
+    onDispose { activePlayer.removeListener(listener) }
   }
   LaunchedEffect(state.sessionLoaded, state.session.loggedIn, state.screen) {
     if (state.sessionLoaded && !state.session.loggedIn && state.screen != Screen.Settings && state.screen != Screen.WebStudio) {
@@ -300,22 +338,37 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
       delay(1000)
     }
   }
-  LaunchedEffect(state.isPlaying) {
-    if (state.isPlaying) player.play() else player.pause()
+  LaunchedEffect(state.isPlaying, player) {
+    val activePlayer = player ?: return@LaunchedEffect
+    if (state.isPlaying) activePlayer.play() else activePlayer.pause()
   }
-  LaunchedEffect(state.playbackMode) {
-    player.repeatMode =
+  LaunchedEffect(state.playbackMode, player) {
+    val activePlayer = player ?: return@LaunchedEffect
+    activePlayer.repeatMode =
       if (state.playbackMode == PlaybackMode.SingleLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
   }
-  LaunchedEffect(state.currentTrack?.id, state.playbackRequestId) {
-    val uri = state.currentTrack?.uri ?: return@LaunchedEffect
-    player.setMediaItem(MediaItem.fromUri(uri))
-    player.prepare()
-    player.playWhenReady = state.isPlaying
+  LaunchedEffect(state.currentTrack?.id, state.playbackRequestId, player) {
+    val activePlayer = player ?: return@LaunchedEffect
+    val track = state.currentTrack ?: return@LaunchedEffect
+    val metadata =
+      MediaMetadata.Builder()
+        .setTitle(track.title)
+        .setArtist(track.artist.ifBlank { null })
+        .build()
+    val mediaItem =
+      MediaItem.Builder()
+        .setMediaId(track.id)
+        .setUri(track.uri)
+        .setMediaMetadata(metadata)
+        .build()
+    activePlayer.setMediaItem(mediaItem)
+    activePlayer.prepare()
+    activePlayer.playWhenReady = state.isPlaying
   }
-  LaunchedEffect(state.currentTrack?.id, state.isPlaying) {
+  LaunchedEffect(state.currentTrack?.id, state.isPlaying, player) {
+    val activePlayer = player ?: return@LaunchedEffect
     while (state.currentTrack != null) {
-      appViewModel.updatePlaybackProgress(player.currentPosition.coerceAtLeast(0L), player.duration.coerceAtLeast(0L))
+      appViewModel.updatePlaybackProgress(activePlayer.currentPosition.coerceAtLeast(0L), activePlayer.duration.coerceAtLeast(0L))
       delay(500)
     }
   }
@@ -335,14 +388,24 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
       )
     }
   }
+  LaunchedEffect(state.restEndAnnouncementId) {
+    if (state.restEndAnnouncementId > 0) {
+      restAnnouncementTts?.speak(
+        localizeUiText("休憩終了", state.language),
+        TextToSpeech.QUEUE_FLUSH,
+        ttsParams(state.restVoiceVolume),
+        "rest-end-${state.restEndAnnouncementId}",
+      )
+    }
+  }
   LaunchedEffect(state.workoutCompleteAnnouncementId) {
     if (state.workoutCompleteAnnouncementId > 0) {
       val completionText =
         when (state.language) {
-          AppLanguage.JAPANESE -> "お疲れ様でした。${state.workoutCompleteSetCount}セット完了しました。"
-          AppLanguage.CHINESE -> "辛苦了，已完成${state.workoutCompleteSetCount}组训练。"
-          AppLanguage.ENGLISH -> "Great work. ${state.workoutCompleteSetCount} sets completed."
-          AppLanguage.KOREAN -> "수고하셨습니다. ${state.workoutCompleteSetCount}세트를 완료했습니다."
+          AppLanguage.JAPANESE -> "お疲れ様でした。この種目のセットを完了しました。"
+          AppLanguage.CHINESE -> "辛苦了，已完成该组训练。"
+          AppLanguage.ENGLISH -> "Great work. You have completed this set."
+          AppLanguage.KOREAN -> "수고하셨습니다. 해당 세트 훈련을 완료했습니다."
         }
       restAnnouncementTts?.speak(
         completionText,
@@ -356,9 +419,16 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
     if (state.isRestAlarmRinging) {
       val tone = ToneGenerator(AudioManager.STREAM_MUSIC, state.restAlarmVolume.roundToInt().coerceIn(50, 100))
       try {
+        delay(900)
         while (true) {
-          tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 180)
-          delay(420)
+          repeat(2) { groupIndex ->
+            repeat(3) { beepIndex ->
+              tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 110)
+              if (beepIndex < 2) delay(150)
+            }
+            if (groupIndex == 0) delay(360)
+          }
+          delay(850)
         }
       } finally {
         tone.stopTone()
