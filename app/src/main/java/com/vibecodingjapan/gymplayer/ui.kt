@@ -6,8 +6,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
@@ -118,6 +116,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.vibecodingjapan.gymplayer.AndroidRestTimerHost
 import com.vibecodingjapan.gymplayer.AppLanguage
 import com.vibecodingjapan.gymplayer.AppState
 import com.vibecodingjapan.gymplayer.AppUpdateDialogStage
@@ -129,6 +128,7 @@ import com.vibecodingjapan.gymplayer.BodyResult
 import com.vibecodingjapan.gymplayer.GymMediaBridge
 import com.vibecodingjapan.gymplayer.GymMediaPlaybackService
 import com.vibecodingjapan.gymplayer.GymRepository
+import com.vibecodingjapan.gymplayer.GymRestTimerBridge
 import com.vibecodingjapan.gymplayer.Machine
 import com.vibecodingjapan.gymplayer.MachineCategory
 import com.vibecodingjapan.gymplayer.PlaybackMode
@@ -225,10 +225,15 @@ fun GymPlayerTheme(content: @Composable () -> Unit) {
 }
 
 class GymPlayerAndroidViewModel(application: Application) : AndroidViewModel(application) {
-  val inner = AppViewModel(GymRepository(application))
+  val inner = AppViewModel(GymRepository(application), restTimerHost = AndroidRestTimerHost(application))
   val updateManager = AppUpdateManager(application)
 
+  init {
+    GymRestTimerBridge.onRestExpired = { inner.syncRestTimerNow() }
+  }
+
   override fun onCleared() {
+    GymRestTimerBridge.onRestExpired = null
     updateManager.close()
     super.onCleared()
   }
@@ -251,12 +256,13 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
   LaunchedEffect(Unit) {
     updateManager.checkOnStartup()
   }
-  DisposableEffect(lifecycleOwner, updateManager) {
+  DisposableEffect(lifecycleOwner, updateManager, appViewModel) {
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME &&
-        updateManager.state.value.dialogStage is AppUpdateDialogStage.InstallPermissionRequired
-      ) {
-        updateManager.retryPendingInstall()
+      if (event == Lifecycle.Event.ON_RESUME) {
+        appViewModel.syncRestTimerNow()
+        if (updateManager.state.value.dialogStage is AppUpdateDialogStage.InstallPermissionRequired) {
+          updateManager.retryPendingInstall()
+        }
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -364,6 +370,10 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
           val current = appViewModel.state.value
+          if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+            appViewModel.onExternalAudioFocusLoss()
+            return
+          }
           if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return
           if (current.isSilentBluetoothKeepAliveActive) {
             if (!playWhenReady) {
@@ -453,12 +463,6 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
       delay(500)
     }
   }
-  LaunchedEffect(state.restRemaining) {
-    if (state.restRemaining > 0) {
-      delay(1000)
-      appViewModel.tickRest()
-    }
-  }
   LaunchedEffect(state.restStartAnnouncementId) {
     if (state.restStartAnnouncementId > 0) {
       restAnnouncementTts?.speak(
@@ -466,16 +470,6 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
         TextToSpeech.QUEUE_FLUSH,
         ttsParams(state.restVoiceVolume),
         "rest-start-${state.restStartAnnouncementId}",
-      )
-    }
-  }
-  LaunchedEffect(state.restEndAnnouncementId) {
-    if (state.restEndAnnouncementId > 0) {
-      restAnnouncementTts?.speak(
-        localizeUiText("休憩終了", state.language),
-        TextToSpeech.QUEUE_FLUSH,
-        ttsParams(state.restVoiceVolume),
-        "rest-end-${state.restEndAnnouncementId}",
       )
     }
   }
@@ -494,27 +488,6 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
         ttsParams(state.restVoiceVolume),
         "workout-complete-${state.workoutCompleteAnnouncementId}",
       )
-    }
-  }
-  LaunchedEffect(state.isRestAlarmRinging, state.restAlarmVolume) {
-    if (state.isRestAlarmRinging) {
-      val tone = ToneGenerator(AudioManager.STREAM_MUSIC, state.restAlarmVolume.roundToInt().coerceIn(50, 100))
-      try {
-        delay(900)
-        while (true) {
-          repeat(2) { groupIndex ->
-            repeat(3) { beepIndex ->
-              tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 110)
-              if (beepIndex < 2) delay(150)
-            }
-            if (groupIndex == 0) delay(360)
-          }
-          delay(850)
-        }
-      } finally {
-        tone.stopTone()
-        tone.release()
-      }
     }
   }
 

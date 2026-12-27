@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -19,9 +20,11 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +32,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -575,9 +579,19 @@ class GymRepository(private val context: Context) {
   }
 }
 
-class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.ViewModel() {
+class AppViewModel(
+  private val repository: GymRepository,
+  private val elapsedRealtimeClock: () -> Long = { SystemClock.elapsedRealtime() },
+  private val restTimerHost: RestTimerHost? = null,
+) : androidx.lifecycle.ViewModel() {
   private val _state = MutableStateFlow(AppState())
   val state: StateFlow<AppState> = _state
+  private var restTimerJob: Job? = null
+
+  override fun onCleared() {
+    restTimerJob?.cancel()
+    super.onCleared()
+  }
 
   init {
     viewModelScope.launch { repository.session.collect { session -> _state.update { it.copy(session = session, sessionLoaded = true) } } }
@@ -766,6 +780,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
             bodyCheck = draft.bodyCheck,
             workoutStartedAt = sets.minOfOrNull { it.completedAt },
             restRemaining = 0,
+            restEndElapsedRealtimeMs = null,
             restDurationSeconds = draft.restDurationSeconds,
             isRestAlarmRinging = false,
             resumeMusicAfterAlarm = false,
@@ -799,6 +814,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
       _state.update { it.copy(message = "今日トレーニングするマシンを選択してください") }
       return
     }
+    stopRestTimerAndDismissHost(dismissAlert = true)
     _state.update {
       it.copy(
         workoutSets = emptyList(),
@@ -807,6 +823,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
         trainingWeightInput = null,
         trainingRepsInput = "10",
         restRemaining = 0,
+        restEndElapsedRealtimeMs = null,
         restDurationSeconds = 50,
         isRestAlarmRinging = false,
         resumeMusicAfterAlarm = false,
@@ -816,7 +833,11 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
   }
 
   fun togglePlay() {
+    val wasResting = _state.value.isResting
     _state.update { it.applyPlayPauseCommand() }
+    if (wasResting) {
+      stopRestTimerAndDismissHost(dismissAlert = true)
+    }
   }
 
   fun toggleNoMusicWorkoutMode() {
@@ -831,6 +852,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     when (_state.value.resolveMediaPlayPauseAction(playingWhenNotResting)) {
       MediaControlAction.EXIT_REST_AND_START_WORKOUT -> {
         _state.update { it.applyPlayPauseCommand(playingWhenNotResting) }
+        stopRestTimerAndDismissHost(dismissAlert = true)
       }
       MediaControlAction.COMPLETE_SET -> {
         completeSelectedSetFromMediaControl()
@@ -840,6 +862,10 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
       }
       else -> Unit
     }
+  }
+
+  fun onExternalAudioFocusLoss() {
+    _state.update { it.handleExternalAudioFocusLoss() }
   }
 
   fun setPlaying(playing: Boolean) {
@@ -909,6 +935,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     when (_state.value.resolveMediaPreviousAction()) {
       MediaControlAction.EXIT_REST_AND_START_WORKOUT -> {
         _state.update { it.applyPlayPauseCommand(playingWhenNotResting = true) }
+        stopRestTimerAndDismissHost(dismissAlert = true)
       }
       MediaControlAction.COMPLETE_SET -> {
         completeSelectedSetFromMediaControl()
@@ -924,6 +951,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     when (_state.value.resolveMediaNextAction()) {
       MediaControlAction.EXIT_REST_AND_START_WORKOUT -> {
         _state.update { it.applyPlayPauseCommand(playingWhenNotResting = true) }
+        stopRestTimerAndDismissHost(dismissAlert = true)
       }
       MediaControlAction.COMPLETE_SET -> {
         completeSelectedSetFromMediaControl()
@@ -1007,12 +1035,15 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     if (nextSet > machine.targetSets) return
     val set = WorkoutSet(sessionId = ACTIVE_WORKOUT_DRAFT_ID, machineId = machine.id, machineNumber = machine.number, machineName = machine.name, setIndex = nextSet, weightKg = displayWeightToLb(weight, _state.value.weightUnit), reps = reps)
     val restDuration = restSeconds.coerceIn(1, 999)
+    val startsRest = nextSet < machine.targetSets
+    val deadlineMs = if (startsRest) elapsedRealtimeClock() + restDuration * 1000L else null
+    var updatedState = _state.value
     _state.update {
-      val startsRest = nextSet < machine.targetSets
       val updatedSets = it.workoutSets + set
       it.copy(
         workoutSets = updatedSets,
         restRemaining = if (startsRest) restDuration else 0,
+        restEndElapsedRealtimeMs = deadlineMs,
         restDurationSeconds = restDuration,
         isRestAlarmRinging = false,
         resumeMusicAfterAlarm = startsRest && it.isPlaying,
@@ -1020,7 +1051,19 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
         restStartAnnouncementId = if (startsRest) it.restStartAnnouncementId + 1 else it.restStartAnnouncementId,
         workoutCompleteAnnouncementId = if (startsRest) it.workoutCompleteAnnouncementId else it.workoutCompleteAnnouncementId + 1,
         workoutCompleteSetCount = if (startsRest) it.workoutCompleteSetCount else updatedSets.size,
+      ).also { next -> updatedState = next }
+    }
+    if (startsRest && deadlineMs != null) {
+      startRestTicker()
+      restTimerHost?.scheduleBackgroundRest(
+        deadlineElapsedMs = deadlineMs,
+        totalSeconds = restDuration,
+        language = updatedState.language,
+        voiceVolume = updatedState.restVoiceVolume,
+        alarmVolume = updatedState.restAlarmVolume,
       )
+    } else {
+      stopRestTimerAndDismissHost(dismissAlert = true)
     }
     persistActiveWorkoutDraft()
   }
@@ -1057,18 +1100,69 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     _state.update { it.applyRestTick() }
   }
 
+  fun syncRestTimerNow() {
+    var expiredTriggerKey: Long? = null
+    var expiredState: AppState? = null
+    _state.update { current ->
+      val deadlineBefore = current.restEndElapsedRealtimeMs ?: return@update current
+      val updated = current.syncRestTimerWithClock(elapsedRealtimeClock())
+      if (!current.isRestAlarmRinging && updated.isRestAlarmRinging) {
+        expiredTriggerKey = deadlineBefore
+        expiredState = updated
+      }
+      updated
+    }
+    val triggerKey = expiredTriggerKey
+    val finalState = expiredState
+    if (triggerKey != null && finalState != null) {
+      restTimerJob?.cancel()
+      restTimerJob = null
+      restTimerHost?.triggerRestEndInterruption(
+        triggerKey = triggerKey,
+        language = finalState.language,
+        voiceVolume = finalState.restVoiceVolume,
+        alarmVolume = finalState.restAlarmVolume,
+      )
+    }
+  }
+
+  private fun startRestTicker() {
+    restTimerJob?.cancel()
+    restTimerJob =
+      viewModelScope.launch {
+        while (isActive && _state.value.restEndElapsedRealtimeMs != null) {
+          syncRestTimerNow()
+          if (_state.value.restEndElapsedRealtimeMs == null) break
+          delay(250L)
+        }
+      }
+  }
+
+  private fun stopRestTimerAndDismissHost(dismissAlert: Boolean) {
+    restTimerJob?.cancel()
+    restTimerJob = null
+    if (dismissAlert) {
+      restTimerHost?.dismissRestEndInterruption()
+    } else {
+      restTimerHost?.cancelBackgroundRest()
+    }
+  }
+
   fun endRestOrStopAlarm() {
     _state.update {
       if (it.isRestAlarmRinging) {
         it.copy(
+          restRemaining = 0,
+          restEndElapsedRealtimeMs = null,
           isRestAlarmRinging = false,
           isPlaying = it.resumeMusicAfterAlarm,
           resumeMusicAfterAlarm = false,
         )
       } else {
-        it.copy(restRemaining = 0, resumeMusicAfterAlarm = false)
+        it.copy(restRemaining = 0, restEndElapsedRealtimeMs = null, resumeMusicAfterAlarm = false)
       }
     }
+    stopRestTimerAndDismissHost(dismissAlert = true)
   }
 
   fun saveFinishedWorkout(result: BodyResult) {
@@ -1095,7 +1189,8 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
       )
       repository.saveWorkout(session, current.workoutSets.map { it.copy(sessionId = session.id) })
       repository.clearActiveWorkoutDraft()
-      _state.update { it.copy(workoutSets = emptyList(), workoutStartedAt = null, selectedWorkoutMachineIds = emptyList(), noMusicWorkoutMode = false, message = "今日のトレーニングを保存しました", screen = Screen.History) }
+      stopRestTimerAndDismissHost(dismissAlert = true)
+      _state.update { it.copy(workoutSets = emptyList(), workoutStartedAt = null, selectedWorkoutMachineIds = emptyList(), restRemaining = 0, restEndElapsedRealtimeMs = null, isRestAlarmRinging = false, resumeMusicAfterAlarm = false, noMusicWorkoutMode = false, message = "今日のトレーニングを保存しました", screen = Screen.History) }
       triggerAutoUploadWorkout(isEdit = false)
     }
   }
@@ -1269,6 +1364,7 @@ data class AppState(
   val trainingWeightInput: String? = null,
   val trainingRepsInput: String = "10",
   val restRemaining: Int = 0,
+  val restEndElapsedRealtimeMs: Long? = null,
   val restDurationSeconds: Int = 50,
   val restStartAnnouncementId: Int = 0,
   val restEndAnnouncementId: Int = 0,

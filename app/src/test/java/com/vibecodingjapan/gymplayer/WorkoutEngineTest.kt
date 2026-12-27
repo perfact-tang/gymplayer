@@ -235,4 +235,139 @@ class WorkoutEngineTest {
     assertEquals("data", String(bytes, 36, 4))
     assertTrue(bytes.drop(44).all { it == 0.toByte() })
   }
+
+  @Test
+  fun monotonicDeadlineBackgroundCountdownProgressesAccuratelyAndCompletes() {
+    val track = Track(playlistId = "p1", uri = "content://track/1", title = "Gym Beat")
+    val t0 = 100_000L
+    val started =
+      AppState(
+        screen = Screen.Training,
+        currentTrack = track,
+        isPlaying = true,
+        resumeMusicAfterAlarm = true,
+      ).startRestTimer(restSeconds = 50, nowElapsedMs = t0)
+
+    assertEquals(50, started.restRemaining)
+    assertEquals(t0 + 50_000L, started.restEndElapsedRealtimeMs)
+    assertTrue(started.isResting)
+    assertFalse(started.isRestAlarmRinging)
+
+    // Simulate switching to another app for 22.3 seconds and checking clock
+    val midRest = started.syncRestTimerWithClock(t0 + 22_300L)
+    assertEquals(28, midRest.restRemaining)
+    assertTrue(midRest.isResting)
+    assertFalse(midRest.isRestAlarmRinging)
+
+    // 1ms before deadline still has 1 second remaining
+    val lastMillisecond = midRest.syncRestTimerWithClock(t0 + 49_999L)
+    assertEquals(1, lastMillisecond.restRemaining)
+    assertFalse(lastMillisecond.isRestAlarmRinging)
+
+    // At or past deadline transitions cleanly to rest-ended alarm state
+    val finished = lastMillisecond.syncRestTimerWithClock(t0 + 50_000L)
+    assertEquals(0, finished.restRemaining)
+    assertEquals(null, finished.restEndElapsedRealtimeMs)
+    assertTrue(finished.isRestAlarmRinging)
+    assertTrue(finished.isResting)
+    assertEquals(1, finished.restEndAnnouncementId)
+    assertFalse(finished.isPlaying)
+    assertTrue(finished.resumeMusicAfterAlarm)
+  }
+
+  @Test
+  fun externalAudioFocusLossDuringRestDoesNotCancelOrResetCountdown() {
+    val track = Track(playlistId = "p1", uri = "content://track/1", title = "Gym Beat")
+    val t0 = 50_000L
+    val resting =
+      AppState(
+        screen = Screen.Training,
+        currentTrack = track,
+        isPlaying = true,
+        resumeMusicAfterAlarm = true,
+      ).startRestTimer(restSeconds = 45, nowElapsedMs = t0)
+
+    // Another app (e.g. YouTube/Bilibili/Spotify) takes AudioFocus at +10s
+    val afterExternalAppStarted =
+      resting
+        .syncRestTimerWithClock(t0 + 10_000L)
+        .handleExternalAudioFocusLoss()
+
+    assertFalse(afterExternalAppStarted.isPlaying)
+    assertEquals(35, afterExternalAppStarted.restRemaining)
+    assertEquals(t0 + 45_000L, afterExternalAppStarted.restEndElapsedRealtimeMs)
+    assertTrue(afterExternalAppStarted.isResting)
+    assertTrue(afterExternalAppStarted.resumeMusicAfterAlarm)
+
+    // Countdown continues accurately to 0 in background while external app plays
+    val finishedInBackground = afterExternalAppStarted.syncRestTimerWithClock(t0 + 45_000L)
+    assertEquals(0, finishedInBackground.restRemaining)
+    assertEquals(null, finishedInBackground.restEndElapsedRealtimeMs)
+    assertTrue(finishedInBackground.isRestAlarmRinging)
+    assertTrue(finishedInBackground.resumeMusicAfterAlarm)
+
+    // Returning to workout with single Play/Pause press immediately clears alarm and resumes music
+    val resumed = finishedInBackground.applyPlayPauseCommand()
+    assertFalse(resumed.isResting)
+    assertFalse(resumed.isRestAlarmRinging)
+    assertEquals(null, resumed.restEndElapsedRealtimeMs)
+    assertTrue(resumed.isPlaying)
+  }
+
+  @Test
+  fun restInterruptionControllerRequestsExclusiveFocusOnceAndAbandonsCleanlyOnDismiss() {
+    var focusRequestCount = 0
+    var focusAbandonCount = 0
+    var alertPlayCount = 0
+    var alertStopCount = 0
+
+    val controller =
+      RestInterruptionController(
+        audioFocus =
+          object : AudioFocusInterrupter {
+            override fun requestExclusiveTransientFocus(): Boolean {
+              focusRequestCount++
+              return true
+            }
+
+            override fun abandonExclusiveTransientFocus() {
+              focusAbandonCount++
+            }
+          },
+        onPlayAlert = { alertPlayCount++ },
+        onStopAlert = { alertStopCount++ },
+      )
+
+    // First trigger at deadline D requests exclusive transient focus and plays alarm/TTS
+    val deadlineKey = 150_000L
+    assertTrue(controller.onRestEnded(deadlineKey))
+    assertTrue(controller.isInterruptionActive)
+    assertEquals(1, focusRequestCount)
+    assertEquals(1, alertPlayCount)
+    assertEquals(0, focusAbandonCount)
+
+    // Duplicate trigger from AlarmManager / ViewModel for the same deadline is ignored (idempotent)
+    assertFalse(controller.onRestEnded(deadlineKey))
+    assertEquals(1, focusRequestCount)
+    assertEquals(1, alertPlayCount)
+
+    // Dismissing alarm (e.g. Play/Pause press or timeout) stops alert and abandons focus cleanly
+    assertTrue(controller.dismiss())
+    assertFalse(controller.isInterruptionActive)
+    assertEquals(1, alertStopCount)
+    assertEquals(1, focusAbandonCount)
+
+    // Second dismiss is a safe no-op
+    assertFalse(controller.dismiss())
+    assertEquals(1, alertStopCount)
+    assertEquals(1, focusAbandonCount)
+  }
+
+  @Test
+  fun restEndVoiceMessagesAreLocalizedAcrossAllLanguages() {
+    assertEquals("休憩終了。次のセットを始めましょう。", restEndVoiceMessage(AppLanguage.JAPANESE))
+    assertEquals("休息结束，开始下一组。", restEndVoiceMessage(AppLanguage.CHINESE))
+    assertEquals("Rest finished. Start your next set.", restEndVoiceMessage(AppLanguage.ENGLISH))
+    assertEquals("휴식 종료. 다음 세트를 시작하세요.", restEndVoiceMessage(AppLanguage.KOREAN))
+  }
 }

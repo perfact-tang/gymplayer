@@ -12,8 +12,85 @@ internal enum class MediaControlAction {
   PLAY_PREVIOUS_TRACK,
 }
 
+/** Platform bridge for scheduling background rest countdowns and media-interrupting rest alerts. */
+interface RestTimerHost {
+  fun scheduleBackgroundRest(
+    deadlineElapsedMs: Long,
+    totalSeconds: Int,
+    language: AppLanguage,
+    voiceVolume: Float,
+    alarmVolume: Float,
+  )
+
+  fun cancelBackgroundRest()
+
+  fun triggerRestEndInterruption(
+    triggerKey: Long,
+    language: AppLanguage,
+    voiceVolume: Float,
+    alarmVolume: Float,
+  )
+
+  fun dismissRestEndInterruption()
+}
+
+/** Platform abstraction for requesting/abandoning exclusive transient AudioFocus to pause other apps. */
+interface AudioFocusInterrupter {
+  fun requestExclusiveTransientFocus(): Boolean
+  fun abandonExclusiveTransientFocus()
+}
+
+/**
+ * Coordinates idempotent rest-end media interruption (AudioFocus + alarm/TTS) and clean release.
+ * Safe to invoke from both the ViewModel timer and AlarmManager wakeup without double-firing.
+ */
+class RestInterruptionController(
+  private val audioFocus: AudioFocusInterrupter,
+  private val onPlayAlert: () -> Unit,
+  private val onStopAlert: () -> Unit,
+) {
+  var isInterruptionActive: Boolean = false
+    private set
+
+  private var lastTriggeredKey: Long = Long.MIN_VALUE
+
+  @Synchronized
+  fun onRestEnded(triggerKey: Long): Boolean {
+    if (triggerKey <= 0L || triggerKey == lastTriggeredKey) return false
+    lastTriggeredKey = triggerKey
+    isInterruptionActive = true
+    audioFocus.requestExclusiveTransientFocus()
+    onPlayAlert()
+    return true
+  }
+
+  @Synchronized
+  fun dismiss(): Boolean {
+    if (!isInterruptionActive) return false
+    isInterruptionActive = false
+    onStopAlert()
+    audioFocus.abandonExclusiveTransientFocus()
+    return true
+  }
+}
+
+internal fun calculateRemainingRestSeconds(deadlineElapsedMs: Long?, nowElapsedMs: Long): Int {
+  if (deadlineElapsedMs == null) return 0
+  val remainingMs = deadlineElapsedMs - nowElapsedMs
+  if (remainingMs <= 0L) return 0
+  return ((remainingMs + 999L) / 1000L).toInt()
+}
+
+internal fun restEndVoiceMessage(language: AppLanguage): String =
+  when (language) {
+    AppLanguage.JAPANESE -> "休憩終了。次のセットを始めましょう。"
+    AppLanguage.CHINESE -> "休息结束，开始下一组。"
+    AppLanguage.ENGLISH -> "Rest finished. Start your next set."
+    AppLanguage.KOREAN -> "휴식 종료. 다음 세트를 시작하세요."
+  }
+
 internal val AppState.isResting: Boolean
-  get() = restRemaining > 0 || isRestAlarmRinging
+  get() = restRemaining > 0 || restEndElapsedRealtimeMs != null || isRestAlarmRinging
 
 /**
  * True when the app should keep an active looping silent audio track running inside
@@ -31,10 +108,41 @@ internal fun AppState.canCompleteSetFromMediaButton(): Boolean {
   return isSilentBluetoothKeepAliveActive || (currentTrack != null && isPlaying)
 }
 
+internal fun AppState.startRestTimer(restSeconds: Int, nowElapsedMs: Long): AppState {
+  val restDuration = restSeconds.coerceIn(1, 999)
+  return copy(
+    restRemaining = restDuration,
+    restDurationSeconds = restDuration,
+    restEndElapsedRealtimeMs = nowElapsedMs + restDuration * 1000L,
+    isRestAlarmRinging = false,
+  )
+}
+
+internal fun AppState.syncRestTimerWithClock(nowElapsedMs: Long): AppState {
+  val deadline = restEndElapsedRealtimeMs ?: return this
+  if (isRestAlarmRinging) return copy(restRemaining = 0, restEndElapsedRealtimeMs = null)
+  val remaining = calculateRemainingRestSeconds(deadline, nowElapsedMs)
+  return if (remaining <= 0) {
+    copy(
+      restRemaining = 0,
+      restEndElapsedRealtimeMs = null,
+      isRestAlarmRinging = true,
+      restEndAnnouncementId = restEndAnnouncementId + 1,
+      resumeMusicAfterAlarm = resumeMusicAfterAlarm,
+      isPlaying = false,
+    )
+  } else if (remaining != restRemaining) {
+    copy(restRemaining = remaining)
+  } else {
+    this
+  }
+}
+
 internal fun AppState.applyRestTick(): AppState =
   if (restRemaining <= 1) {
     copy(
       restRemaining = 0,
+      restEndElapsedRealtimeMs = null,
       isRestAlarmRinging = true,
       restEndAnnouncementId = restEndAnnouncementId + 1,
       resumeMusicAfterAlarm = resumeMusicAfterAlarm,
@@ -43,6 +151,13 @@ internal fun AppState.applyRestTick(): AppState =
   } else {
     copy(restRemaining = restRemaining - 1)
   }
+
+/**
+ * Handles external audio focus loss (e.g., user opens YouTube/Bilibili/Spotify during rest).
+ * Critically, this MUST NOT cancel or reset an active rest countdown or alarm.
+ */
+internal fun AppState.handleExternalAudioFocusLoss(): AppState =
+  copy(isPlaying = false)
 
 /**
  * Single-press Play/Pause state transition.
@@ -55,6 +170,7 @@ internal fun AppState.applyPlayPauseCommand(playingWhenNotResting: Boolean? = nu
     val shouldResumeMusic = !noMusicWorkoutMode && currentTrack != null
     return copy(
       restRemaining = 0,
+      restEndElapsedRealtimeMs = null,
       isRestAlarmRinging = false,
       isPlaying = shouldResumeMusic,
       resumeMusicAfterAlarm = false,
