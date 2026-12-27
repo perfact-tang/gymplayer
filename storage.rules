@@ -24,6 +24,14 @@ service firebase.storage {
       allow delete: if isAuthenticated();
     }
 
+    // In-app update release metadata (app_releases/latest.json) and APK packages
+    // (e.g. app_releases/gymplayer-ver5.apk). Public read allows startup update checks
+    // before sign-in; writes/deletes are restricted to Firebase Console / Admin SDK.
+    match /app_releases/{fileName} {
+      allow read: if true;
+      allow write, delete: if false;
+    }
+
     match /{allPaths=**} {
       allow read, write: if false;
     }

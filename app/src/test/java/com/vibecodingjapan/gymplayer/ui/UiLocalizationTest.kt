@@ -28,4 +28,23 @@ class UiLocalizationTest {
     assertEquals("設定", localizeUiText("設定", AppLanguage.JAPANESE))
     assertEquals("My Track", localizeUiText("My Track", AppLanguage.CHINESE))
   }
+
+  @Test
+  fun translatesUpdateAndLoggedInUiStringsAcrossLanguages() {
+    assertEquals("检查是否有最新版", localizeUiText("最新バージョンを確認", AppLanguage.CHINESE))
+    assertEquals("Check for latest version", localizeUiText("最新バージョンを確認", AppLanguage.ENGLISH))
+    assertEquals("최신 버전 확인", localizeUiText("最新バージョンを確認", AppLanguage.KOREAN))
+
+    assertEquals("检测到新版本，是否下载更新？", localizeUiText("最新バージョンが利用可能です。ダウンロードして更新しますか？", AppLanguage.CHINESE))
+    assertEquals("A newer version is available. Download and update now?", localizeUiText("最新バージョンが利用可能です。ダウンロードして更新しますか？", AppLanguage.ENGLISH))
+    assertEquals("최신 버전이 있습니다. 다운로드하여 업데이트하시겠습니까?", localizeUiText("最新バージョンが利用可能です。ダウンロードして更新しますか？", AppLanguage.KOREAN))
+
+    assertEquals("登录成功", localizeUiText("ログイン成功", AppLanguage.CHINESE))
+    assertEquals("Login successful", localizeUiText("ログイン成功", AppLanguage.ENGLISH))
+    assertEquals("로그인 성공", localizeUiText("ログイン成功", AppLanguage.KOREAN))
+
+    assertEquals("退出登录", localizeUiText("ログアウト", AppLanguage.CHINESE))
+    assertEquals("Sign out", localizeUiText("ログアウト", AppLanguage.ENGLISH))
+    assertEquals("로그아웃", localizeUiText("ログアウト", AppLanguage.KOREAN))
+  }
 }

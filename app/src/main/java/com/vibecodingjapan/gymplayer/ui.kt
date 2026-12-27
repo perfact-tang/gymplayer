@@ -108,6 +108,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
@@ -117,6 +120,9 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.vibecodingjapan.gymplayer.AppLanguage
 import com.vibecodingjapan.gymplayer.AppState
+import com.vibecodingjapan.gymplayer.AppUpdateDialogStage
+import com.vibecodingjapan.gymplayer.AppUpdateManager
+import com.vibecodingjapan.gymplayer.AppUpdateUiState
 import com.vibecodingjapan.gymplayer.AppViewModel
 import com.vibecodingjapan.gymplayer.BodyCheck
 import com.vibecodingjapan.gymplayer.BodyResult
@@ -220,6 +226,12 @@ fun GymPlayerTheme(content: @Composable () -> Unit) {
 
 class GymPlayerAndroidViewModel(application: Application) : AndroidViewModel(application) {
   val inner = AppViewModel(GymRepository(application))
+  val updateManager = AppUpdateManager(application)
+
+  override fun onCleared() {
+    updateManager.close()
+    super.onCleared()
+  }
 }
 
 // ==================== APP ROOT SHELL (RESPONSIVE PORTRAIT + LANDSCAPE) ====================
@@ -227,11 +239,29 @@ class GymPlayerAndroidViewModel(application: Application) : AndroidViewModel(app
 @Composable
 fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   var player by remember { mutableStateOf<MediaController?>(null) }
   var restAnnouncementTts by remember { mutableStateOf<TextToSpeech?>(null) }
   var currentTime by remember { mutableStateOf(LocalTime.now()) }
   val appViewModel = viewModel.inner
+  val updateManager = viewModel.updateManager
   val state by appViewModel.state.collectAsStateWithLifecycleCompat()
+  val updateState by updateManager.state.collectAsStateWithLifecycleCompat()
+
+  LaunchedEffect(Unit) {
+    updateManager.checkOnStartup()
+  }
+  DisposableEffect(lifecycleOwner, updateManager) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME &&
+        updateManager.state.value.dialogStage is AppUpdateDialogStage.InstallPermissionRequired
+      ) {
+        updateManager.retryPendingInstall()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
 
   LaunchedEffect(state.language, restAnnouncementTts) {
     restAnnouncementTts?.language = state.language.locale
@@ -518,7 +548,7 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-              MainContent(state, appViewModel)
+              MainContent(state, appViewModel, updateState, updateManager)
             }
             MobileBottomBar(state, appViewModel)
           }
@@ -543,7 +573,7 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
               TabletTopStatus(state, appViewModel, currentTime)
               Spacer(Modifier.height(10.dp))
-              MainContent(state, appViewModel)
+              MainContent(state, appViewModel, updateState, updateManager)
             }
           }
         }
@@ -600,6 +630,8 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
         textContentColor = Color.White,
       )
     }
+
+    AppUpdateDialog(updateState = updateState, updateManager = updateManager)
   }
 }
 
@@ -956,7 +988,12 @@ private fun playbackModeIcon(mode: PlaybackMode): String =
   }
 
 @Composable
-private fun MainContent(state: AppState, vm: AppViewModel) {
+private fun MainContent(
+  state: AppState,
+  vm: AppViewModel,
+  updateState: AppUpdateUiState,
+  updateManager: AppUpdateManager,
+) {
   Box(Modifier.fillMaxSize()) {
     when (state.screen) {
       Screen.Home -> HomeScreen(state, vm)
@@ -968,7 +1005,7 @@ private fun MainContent(state: AppState, vm: AppViewModel) {
       Screen.History -> HistoryScreen(state, vm)
       Screen.HistoryEdit -> HistoryEditScreen(state, vm)
       Screen.WebStudio -> WebStudioScreen(state, vm)
-      Screen.Settings -> SettingsScreen(state, vm)
+      Screen.Settings -> SettingsScreen(state, vm, updateState, updateManager)
     }
   }
 }
@@ -3200,71 +3237,147 @@ private fun BrowserIconButton(symbol: String, enabled: Boolean, onClick: () -> U
 // ==================== 9. SETTINGS SCREEN (RESPONSIVE STACK + 2-COL) ====================
 
 @Composable
-private fun SettingsScreen(state: AppState, vm: AppViewModel) {
+private fun SettingsScreen(
+  state: AppState,
+  vm: AppViewModel,
+  updateState: AppUpdateUiState,
+  updateManager: AppUpdateManager,
+) {
   val isCompact = LocalIsCompact.current
   var email by remember { mutableStateOf(state.session.email.ifBlank { "name@example.com" }) }
   var password by remember { mutableStateOf("") }
   var languageMenuExpanded by remember { mutableStateOf(false) }
 
+  LaunchedEffect(state.session.email) {
+    if (state.session.email.isNotBlank()) {
+      email = state.session.email
+    }
+  }
+
   val authCard: @Composable () -> Unit = {
     GlassPanel(Modifier.fillMaxWidth(), contentPadding = 14.dp) {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("ログイン", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-        Text("アカウントにログインして、データをクラウドに同期します。", color = Muted, fontSize = 12.sp)
-        OutlinedTextField(
-          value = email,
-          onValueChange = { email = it },
-          label = { Text("メールアドレス", fontSize = 12.sp) },
-          singleLine = true,
-          textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = password,
-          onValueChange = { password = it },
-          label = { Text("パスワード", fontSize = 12.sp) },
-          singleLine = true,
-          visualTransformation = PasswordVisualTransformation(),
-          textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(
-            onClick = { vm.login(email, password) },
-            modifier = Modifier.weight(1.3f).height(44.dp),
-            shape = RoundedCornerShape(10.dp),
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (state.session.loggedIn) {
+          // Polished Logged-In Status Card (hides email/password input fields)
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(14.dp))
+              .background(Panel2)
+              .border(1.dp, Color(0x5534D399), RoundedCornerShape(14.dp))
+              .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            Text("ログイン", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(40.dp)
+                  .clip(CircleShape)
+                  .background(GreenSoft)
+                  .border(1.dp, Green, CircleShape),
+                contentAlignment = Alignment.Center,
+              ) {
+                MaterialText("✓", color = Green, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+              }
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("ログイン成功", color = Green, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                Text("クラウド同期が利用できます", color = Muted, fontSize = 12.sp)
+              }
+            }
+
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Panel)
+                .border(1.dp, Line, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Text("アカウント", color = Muted, fontSize = 11.sp)
+              MaterialText(
+                text = state.session.email.ifBlank { "-" },
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+
+            Button(
+              onClick = {
+                password = ""
+                vm.logout()
+              },
+              modifier = Modifier.fillMaxWidth().height(44.dp),
+              shape = RoundedCornerShape(10.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0x29F87171),
+                contentColor = Danger,
+              ),
+              border = BorderStroke(1.dp, Color(0x66F87171)),
+            ) {
+              Text("ログアウト", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
           }
-          Button(
-            onClick = { vm.logout() },
-            modifier = Modifier.weight(1f).height(44.dp),
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Panel3),
-          ) {
-            Text("ログアウト", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("ログイン", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+            Text("アカウントにログインして、データをクラウドに同期します。", color = Muted, fontSize = 12.sp)
+            OutlinedTextField(
+              value = email,
+              onValueChange = { email = it },
+              label = { Text("メールアドレス", fontSize = 12.sp) },
+              singleLine = true,
+              textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+              modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+              value = password,
+              onValueChange = { password = it },
+              label = { Text("パスワード", fontSize = 12.sp) },
+              singleLine = true,
+              visualTransformation = PasswordVisualTransformation(),
+              textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+              modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+              onClick = { vm.login(email, password) },
+              modifier = Modifier.fillMaxWidth().height(44.dp),
+              shape = RoundedCornerShape(10.dp),
+            ) {
+              Text("ログイン", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
           }
         }
-        Text("表示言語", color = Muted, fontSize = 11.sp)
-        Box(Modifier.fillMaxWidth()) {
-          Button(
-            onClick = { languageMenuExpanded = true },
-            modifier = Modifier.fillMaxWidth().height(42.dp),
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Panel2),
-            border = BorderStroke(1.dp, Line),
-          ) {
-            MaterialText("${state.language.displayName}  ▾", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-          }
-          DropdownMenu(expanded = languageMenuExpanded, onDismissRequest = { languageMenuExpanded = false }) {
-            AppLanguage.entries.forEach { language ->
-              DropdownMenuItem(
-                text = { MaterialText(language.displayName) },
-                onClick = {
-                  vm.setLanguage(language)
-                  languageMenuExpanded = false
-                },
-              )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("表示言語", color = Muted, fontSize = 11.sp)
+          Box(Modifier.fillMaxWidth()) {
+            Button(
+              onClick = { languageMenuExpanded = true },
+              modifier = Modifier.fillMaxWidth().height(42.dp),
+              shape = RoundedCornerShape(10.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = Panel2),
+              border = BorderStroke(1.dp, Line),
+            ) {
+              MaterialText("${state.language.displayName}  ▾", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+            DropdownMenu(expanded = languageMenuExpanded, onDismissRequest = { languageMenuExpanded = false }) {
+              AppLanguage.entries.forEach { language ->
+                DropdownMenuItem(
+                  text = { MaterialText(language.displayName) },
+                  onClick = {
+                    vm.setLanguage(language)
+                    languageMenuExpanded = false
+                  },
+                )
+              }
             }
           }
         }
@@ -3290,6 +3403,43 @@ private fun SettingsScreen(state: AppState, vm: AppViewModel) {
           }
         }
         Text("アプリ起動時はネットワーク確認を行わず、ログアウトするまでローカル保存データで利用できます。", color = Muted, fontSize = 11.sp)
+
+        // Check for Latest Version (directly below Sync)
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Panel2)
+            .border(1.dp, Line, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("最新バージョンを確認", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(
+              "現在のバージョン: v${updateState.currentVersionName} (${updateState.currentVersionCode})",
+              fontSize = 11.sp,
+              color = Muted,
+            )
+            updateState.statusMessage?.let { status ->
+              Text(status, fontSize = 11.sp, color = Cyan)
+            }
+          }
+          Button(
+            onClick = { updateManager.checkForUpdate(isManual = true) },
+            enabled = !updateState.isChecking,
+            modifier = Modifier.height(38.dp),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White),
+          ) {
+            Text(
+              if (updateState.isChecking) "確認中..." else "バージョン確認",
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
 
         // Direct Web Studio Access
         Button(
@@ -3366,6 +3516,260 @@ private fun SettingsScreen(state: AppState, vm: AppViewModel) {
 }
 
 // ==================== SHARED MODERN SURFACE ====================
+
+@Composable
+private fun AppUpdateDialog(
+  updateState: AppUpdateUiState,
+  updateManager: AppUpdateManager,
+) {
+  when (val stage = updateState.dialogStage) {
+    AppUpdateDialogStage.None -> Unit
+
+    AppUpdateDialogStage.Checking -> {
+      AlertDialog(
+        onDismissRequest = {},
+        title = { Text("最新バージョンを確認", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("最新バージョンを確認しています...", fontSize = 13.sp)
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Blue)
+          }
+        },
+        confirmButton = {},
+        containerColor = Panel,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD5DCE7),
+      )
+    }
+
+    is AppUpdateDialogStage.UpToDate -> {
+      AlertDialog(
+        onDismissRequest = updateManager::dismissDialog,
+        title = { Text("最新バージョンです", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("現在お使いのアプリは最新バージョンです。", fontSize = 14.sp, lineHeight = 20.sp)
+            MaterialText(
+              "v${stage.currentVersionName} (${stage.currentVersionCode})",
+              color = Muted,
+              fontSize = 12.sp,
+            )
+          }
+        },
+        confirmButton = {
+          Button(onClick = updateManager::dismissDialog, shape = RoundedCornerShape(10.dp)) {
+            Text("OK", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        containerColor = Panel,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD5DCE7),
+      )
+    }
+
+    is AppUpdateDialogStage.UpdateAvailable -> {
+      val release = stage.release
+      AlertDialog(
+        onDismissRequest = updateManager::dismissDialog,
+        title = { Text("新しいバージョンがあります", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("最新バージョンが利用可能です。ダウンロードして更新しますか？", fontSize = 14.sp, lineHeight = 20.sp)
+            MaterialText(
+              "v${updateState.currentVersionName} (${updateState.currentVersionCode})  →  v${release.versionName} (${release.versionCode})",
+              color = Green,
+              fontSize = 13.sp,
+              fontWeight = FontWeight.Bold,
+            )
+            if (release.releaseNotes.isNotBlank()) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(Panel2)
+                  .border(1.dp, Line, RoundedCornerShape(10.dp))
+                  .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Text("更新内容", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                MaterialText(release.releaseNotes, color = Color(0xFFD5DCE7), fontSize = 12.sp, lineHeight = 18.sp)
+              }
+            }
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = { updateManager.startDownloadAndInstall(release) },
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = GreenSolid, contentColor = Color(0xFF04140D)),
+          ) {
+            Text("ダウンロードして更新", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+          }
+        },
+        dismissButton = {
+          Button(
+            onClick = updateManager::dismissDialog,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Panel3),
+          ) {
+            Text("あとで", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        containerColor = Panel,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD5DCE7),
+      )
+    }
+
+    is AppUpdateDialogStage.Downloading -> {
+      val percent = (stage.progress * 100f).roundToInt().coerceIn(0, 100)
+      val downloadedMb = stage.bytesTransferred / (1024f * 1024f)
+      val totalMb = stage.totalBytes / (1024f * 1024f)
+      AlertDialog(
+        onDismissRequest = {},
+        title = { Text("ダウンロード中", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("APK をダウンロードしています...", fontSize = 13.sp)
+            if (stage.totalBytes > 0L) {
+              LinearProgressIndicator(
+                progress = { stage.progress },
+                modifier = Modifier.fillMaxWidth(),
+                color = Green,
+              )
+              MaterialText(
+                String.format(java.util.Locale.US, "%d%%  (%.1f / %.1f MB)", percent, downloadedMb, totalMb),
+                color = Muted,
+                fontSize = 12.sp,
+              )
+            } else {
+              LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Green)
+            }
+          }
+        },
+        confirmButton = {},
+        dismissButton = {
+          Button(
+            onClick = updateManager::dismissDialog,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Panel3),
+          ) {
+            Text("キャンセル", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        containerColor = Panel,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD5DCE7),
+      )
+    }
+
+    is AppUpdateDialogStage.InstallPermissionRequired -> {
+      AlertDialog(
+        onDismissRequest = updateManager::dismissDialog,
+        title = { Text("インストール許可が必要です", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+          Text(
+            "このアプリからのインストールを許可してから、インストールを続行してください。",
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = updateManager::openUnknownSourcesSettings,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Blue),
+          ) {
+            Text("設定を開く", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        dismissButton = {
+          Button(
+            onClick = updateManager::retryPendingInstall,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = GreenSolid, contentColor = Color(0xFF04140D)),
+          ) {
+            Text("インストールを続行", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        containerColor = Panel,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD5DCE7),
+      )
+    }
+
+    is AppUpdateDialogStage.ReadyToInstall -> {
+      AlertDialog(
+        onDismissRequest = updateManager::dismissDialog,
+        title = { Text("インストール準備完了", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+          Text(
+            "インストーラーを起動しました。画面の案内に従って更新を完了してください。",
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = updateManager::dismissDialog,
+            shape = RoundedCornerShape(10.dp),
+          ) {
+            Text("閉じる", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        dismissButton = {
+          Button(
+            onClick = updateManager::retryPendingInstall,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Panel3),
+          ) {
+            Text("もう一度インストールを開く", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        containerColor = Panel,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD5DCE7),
+      )
+    }
+
+    is AppUpdateDialogStage.Error -> {
+      AlertDialog(
+        onDismissRequest = updateManager::dismissDialog,
+        title = { Text("アップデートエラー", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+          Text(stage.message, fontSize = 14.sp, lineHeight = 20.sp)
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              val retry = stage.retryRelease
+              if (retry != null) {
+                updateManager.startDownloadAndInstall(retry)
+              } else {
+                updateManager.checkForUpdate(isManual = true)
+              }
+            },
+            shape = RoundedCornerShape(10.dp),
+          ) {
+            Text("再試行", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        dismissButton = {
+          Button(
+            onClick = updateManager::dismissDialog,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Panel3),
+          ) {
+            Text("閉じる", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+          }
+        },
+        containerColor = Panel,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD5DCE7),
+      )
+    }
+  }
+}
 
 @Composable
 private fun GlassPanel(modifier: Modifier = Modifier, contentPadding: Dp = 14.dp, content: @Composable () -> Unit) {
