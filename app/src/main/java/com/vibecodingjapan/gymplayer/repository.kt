@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.util.Log
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -18,6 +19,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +30,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -43,13 +51,15 @@ class GymRepository(private val context: Context) {
   private val db =
     Room.databaseBuilder(context, GymPlayerDatabase::class.java, "gymplayer.db")
       .fallbackToDestructiveMigration(false)
-      .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+      .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
       .build()
   private val dao = db.dao()
+  private val syncMutex = Mutex()
   private val uidKey = stringPreferencesKey("uid")
   private val emailKey = stringPreferencesKey("email")
   private val loggedInKey = booleanPreferencesKey("logged_in")
   private val lastSyncKey = longPreferencesKey("last_sync")
+  private val machinesSyncWatermarkKey = longPreferencesKey("machines_sync_watermark")
   private val weightUnitKey = stringPreferencesKey("weight_unit")
   private val restVoiceVolumeKey = floatPreferencesKey("rest_voice_volume")
   private val restAlarmVolumeKey = floatPreferencesKey("rest_alarm_volume")
@@ -249,107 +259,303 @@ class GymRepository(private val context: Context) {
 
   suspend fun sync(onProgress: (SyncProgress) -> Unit = {}): Result<String> =
     withContext(Dispatchers.IO) {
-      runCatching {
-        val tasks = listOf("通信確認", "ログイン確認", "言語設定同期", "クラウド削除", "未同期データ送信", "マシン情報取得", "マシン画像取得", "完了")
-        fun progress(index: Int, task: String) = onProgress(SyncProgress((index + 1) / tasks.size.toFloat(), task, tasks.take(index + 1)))
-        progress(0, "通信確認")
-        if (!isOnline()) return@runCatching "オフラインです。ネットワークがありません。"
-        progress(1, "ログイン確認")
-        val current = session.first()
-        require(current.loggedIn && current.uid.isNotBlank()) { "ログインしてください" }
-        progress(2, "言語設定同期")
-        syncLanguagePreference(current.uid)
-        progress(3, "クラウド削除")
-        val deleted = dao.deletedWorkoutSessions()
-        for (row in deleted) {
-          val uid = row.uid.ifBlank { current.uid }
-          firestore.collection("users").document(uid).collection("workoutSessions").document(row.id).delete().await()
-          dao.clearDeletedWorkoutSession(row.id)
-        }
-        progress(4, "未同期データ送信")
-        val unsynced = dao.unsyncedSessions()
-        for (row in unsynced) {
-          val sets = dao.setsForSession(row.id)
-          firestore.collection("users").document(current.uid).collection("workoutSessions").document(row.id)
-            .set(row.toFirestoreMap() + mapOf("sets" to sets.map { it.toFirestoreMap() }))
-            .await()
-          dao.markSessionSynced(row.id)
-        }
-        progress(5, "マシン情報取得")
-        val machineSnapshot = firestore.collection("machines").get().await()
-        val remoteMachines =
-          machineSnapshot.documents.mapNotNull { doc ->
-            val imageStorageUrl = doc.getString("imageStorageUrl")
-            MachineEntity(
-              id = doc.id,
-              number = doc.machineNumberString() ?: return@mapNotNull null,
-              name = doc.getString("name") ?: return@mapNotNull null,
-              bodyPart = doc.getString("bodyPart") ?: "",
-              icon = doc.getString("icon") ?: "🏋",
-              targetSets = (doc.getLong("targetSets") ?: 3).toInt(),
-              defaultWeight = (doc.getLong("defaultWeight") ?: 40).toInt(),
-              imageStorageUrl = imageStorageUrl,
-              localImagePath =
-                imageStorageUrl?.let {
-                  progress(6, "マシン画像取得")
-                  downloadMachineImageIfExists(doc.id, it)
-                },
-              updatedAt = doc.getLong("updatedAt") ?: System.currentTimeMillis(),
-              nameZh = doc.translation("zh-CN", "name"),
-              nameEn = doc.translation("en", "name"),
-              nameKo = doc.translation("ko", "name"),
-              bodyPartZh = doc.translation("zh-CN", "bodyPart"),
-              bodyPartEn = doc.translation("en", "bodyPart"),
-              bodyPartKo = doc.translation("ko", "bodyPart"),
-              category = MachineCategory.fromCode(doc.getString("category")).code,
-              description = doc.translation("ja", "description").ifBlank { (doc.getString("description") ?: "").trim() },
-              descriptionZh = doc.translation("zh-CN", "description"),
-              descriptionEn = doc.translation("en", "description"),
-              descriptionKo = doc.translation("ko", "description"),
-            )
+      syncMutex.withLock {
+        runCatching {
+          val tasks = listOf("通信確認", "ログイン確認", "言語設定同期", "クラウド削除", "未同期データ送信", "マシン情報取得", "マシン画像取得", "完了")
+          fun progress(index: Int, task: String) = onProgress(SyncProgress((index + 1) / tasks.size.toFloat(), task, tasks.take(index + 1)))
+          progress(0, "通信確認")
+          if (!isOnline()) return@runCatching "オフラインです。ネットワークがありません。"
+          progress(1, "ログイン確認")
+          val current = session.first()
+          require(current.loggedIn && current.uid.isNotBlank()) { "ログインしてください" }
+          progress(2, "言語設定同期")
+          val languageChanged = syncLanguagePreference(current.uid)
+          progress(3, "クラウド削除")
+          val deleted = dao.deletedWorkoutSessions()
+          var deletedSessionsCount = 0
+          for (row in deleted) {
+            val uid = row.uid.ifBlank { current.uid }
+            firestore.collection("users").document(uid).collection("workoutSessions").document(row.id).delete().await()
+            dao.clearDeletedWorkoutSession(row.id)
+            deletedSessionsCount++
           }
-        dao.clearMachines()
-        if (remoteMachines.isNotEmpty()) dao.upsertMachines(remoteMachines)
-        context.sessionStore.edit { it[lastSyncKey] = System.currentTimeMillis() }
-        progress(7, "完了")
-        "同期しました。アップロードに成功しました。"
+          progress(4, "未同期データ送信")
+          val unsynced = dao.unsyncedSessions()
+          var uploadedSessionsCount = 0
+          for (row in unsynced) {
+            val sets = dao.setsForSession(row.id)
+            firestore.collection("users").document(current.uid).collection("workoutSessions").document(row.id)
+              .set(row.toFirestoreMap() + mapOf("sets" to sets.map { it.toFirestoreMap() }))
+              .await()
+            dao.markSessionSynced(row.id)
+            uploadedSessionsCount++
+          }
+          progress(5, "マシン情報取得")
+          val machineSnapshot = firestore.collection("machines").get().await()
+          val remoteMachines =
+            machineSnapshot.documents.mapNotNull { doc ->
+              val number = doc.machineNumberString() ?: return@mapNotNull null
+              val name = doc.getString("name") ?: return@mapNotNull null
+              RemoteMachineRecord(
+                id = doc.id,
+                number = number,
+                name = name,
+                bodyPart = doc.getString("bodyPart") ?: "",
+                icon = doc.getString("icon") ?: "🏋",
+                targetSets = (doc.getLong("targetSets") ?: 3).toInt(),
+                defaultWeight = (doc.getLong("defaultWeight") ?: 40).toInt(),
+                imageStorageUrl = doc.getString("imageStorageUrl")?.trim()?.ifBlank { null },
+                updatedAt = doc.machineUpdatedAtMillis(),
+                nameZh = doc.translation("zh-CN", "name"),
+                nameEn = doc.translation("en", "name"),
+                nameKo = doc.translation("ko", "name"),
+                bodyPartZh = doc.translation("zh-CN", "bodyPart"),
+                bodyPartEn = doc.translation("en", "bodyPart"),
+                bodyPartKo = doc.translation("ko", "bodyPart"),
+                category = MachineCategory.fromCode(doc.getString("category")).code,
+                description = doc.translation("ja", "description").ifBlank { (doc.getString("description") ?: "").trim() },
+                descriptionZh = doc.translation("zh-CN", "description"),
+                descriptionEn = doc.translation("en", "description"),
+                descriptionKo = doc.translation("ko", "description"),
+              )
+            }
+          val localMachines = dao.allMachinesOnce()
+          val plan = planMachineSync(localMachines, remoteMachines, ::isLocalImageFileValid)
+
+          var downloadedImagesCount = 0
+          val entitiesToUpsert =
+            if (plan.downloadsNeeded > 0 || plan.metadataChecksNeeded > 0) {
+              progress(6, "マシン画像取得")
+              val semaphore = Semaphore(IMAGE_DOWNLOAD_CONCURRENCY)
+              coroutineScope {
+                plan.entries
+                  .filter { it.needsPersistence }
+                  .map { entry ->
+                    async {
+                      when (entry.imageDecision) {
+                        ImageSyncDecision.SKIP -> {
+                          entry.remote.toMachineEntity(
+                            localImagePath = entry.existing?.localImagePath,
+                            imageMetadataHash = entry.existing?.imageMetadataHash.orEmpty(),
+                          )
+                        }
+                        ImageSyncDecision.CLEAR -> {
+                          deleteLocalImageIfPresent(entry.existing?.localImagePath)
+                          entry.remote.toMachineEntity(localImagePath = null, imageMetadataHash = "")
+                        }
+                        ImageSyncDecision.DOWNLOAD, ImageSyncDecision.CHECK_METADATA -> {
+                          val remoteUrl = entry.remote.imageStorageUrl
+                          if (remoteUrl.isNullOrBlank()) {
+                            entry.remote.toMachineEntity(localImagePath = null, imageMetadataHash = "")
+                          } else {
+                            semaphore.withPermit {
+                              val result =
+                                syncMachineImage(
+                                  machineId = entry.remote.id,
+                                  imageStorageUrl = remoteUrl,
+                                  existingLocalPath = entry.existing?.localImagePath,
+                                  existingMetadataHash = entry.existing?.imageMetadataHash.orEmpty(),
+                                  checkMetadataOnlyIfUnchanged = entry.imageDecision == ImageSyncDecision.CHECK_METADATA,
+                                )
+                              if (result.downloaded) downloadedImagesCount++
+                              entry.remote.toMachineEntity(
+                                localImagePath = result.localPath,
+                                imageMetadataHash = result.metadataHash,
+                              )
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                  .awaitAll()
+              }
+            } else {
+              plan.entries
+                .filter { it.needsPersistence }
+                .map { entry ->
+                  when (entry.imageDecision) {
+                    ImageSyncDecision.CLEAR -> {
+                      deleteLocalImageIfPresent(entry.existing?.localImagePath)
+                      entry.remote.toMachineEntity(localImagePath = null, imageMetadataHash = "")
+                    }
+                    else -> {
+                      entry.remote.toMachineEntity(
+                        localImagePath = entry.existing?.localImagePath,
+                        imageMetadataHash = entry.existing?.imageMetadataHash.orEmpty(),
+                      )
+                    }
+                  }
+                }
+            }
+
+          if (plan.deletedMachines.isNotEmpty()) {
+            plan.deletedMachines.forEach { deleteLocalImageIfPresent(it.localImagePath) }
+            dao.deleteMachinesByIds(plan.deletedMachines.map { it.id })
+          }
+          if (entitiesToUpsert.isNotEmpty()) {
+            dao.upsertMachines(entitiesToUpsert)
+          }
+
+          val maxRemoteUpdatedAt = remoteMachines.maxOfOrNull { it.updatedAt } ?: 0L
+          context.sessionStore.edit {
+            it[lastSyncKey] = System.currentTimeMillis()
+            if (maxRemoteUpdatedAt > 0L) {
+              it[machinesSyncWatermarkKey] = maxRemoteUpdatedAt
+            }
+          }
+          progress(7, "完了")
+
+          val hadAnyChanges =
+            languageChanged ||
+              deletedSessionsCount > 0 ||
+              uploadedSessionsCount > 0 ||
+              entitiesToUpsert.isNotEmpty() ||
+              plan.deletedMachines.isNotEmpty() ||
+              downloadedImagesCount > 0
+          if (hadAnyChanges) {
+            "同期しました。アップロードに成功しました。"
+          } else {
+            "データは最新です。"
+          }
+        }
       }
     }
 
-  private suspend fun syncLanguagePreference(uid: String) {
+  suspend fun autoUploadPendingWorkouts(): AutoUploadOutcome =
+    withContext(Dispatchers.IO) {
+      syncMutex.withLock {
+        val outcome =
+          executeAutoUploadPendingWorkouts(
+            isOnline = ::isOnline,
+            readSession = { session.first() },
+            loadUnsyncedSessionIds = { dao.unsyncedSessions().map { it.id } },
+            uploadSession = { uid, sessionId ->
+              val row = dao.workoutSessionById(sessionId) ?: return@executeAutoUploadPendingWorkouts
+              val sets = dao.setsForSession(sessionId)
+              firestore.collection("users").document(uid).collection("workoutSessions").document(row.id)
+                .set(row.toFirestoreMap() + mapOf("sets" to sets.map { it.toFirestoreMap() }))
+                .await()
+            },
+            markSessionSynced = { sessionId -> dao.markSessionSynced(sessionId) },
+            onError = { sessionId, error ->
+              Log.w(TAG, "Auto-upload failed for workout session $sessionId; keeping local record pending", error)
+            },
+          )
+        if (outcome.status == AutoUploadStatus.UPLOADED && outcome.uploadedCount > 0) {
+          context.sessionStore.edit { prefs ->
+            if ((prefs[lastSyncKey] ?: 0L) > 0L) {
+              prefs[lastSyncKey] = System.currentTimeMillis()
+            }
+          }
+          Log.d(TAG, "Auto-uploaded ${outcome.uploadedCount} workout session(s)")
+        } else if (outcome.status == AutoUploadStatus.SKIPPED_OFFLINE) {
+          Log.d(TAG, "Device offline; keeping saved workout pending for next sync")
+        }
+        outcome
+      }
+    }
+
+  private suspend fun syncLanguagePreference(uid: String): Boolean {
     val prefs = context.sessionStore.data.first()
     val localLanguage = AppLanguage.fromCode(prefs[languageCodeKey])
     val localDirty = prefs[languageDirtyKey] == true
     val ref = firestore.collection("users").document(uid).collection("settings").document("app")
     val remote = ref.get().await()
     val remoteCode = remote.getString("languageCode")
-    if (shouldUploadLanguage(localDirty, remote.exists(), remoteCode)) {
+    return if (shouldUploadLanguage(localDirty, remote.exists(), remoteCode)) {
       ref.set(mapOf("languageCode" to localLanguage.code, "updatedAt" to FieldValue.serverTimestamp())).await()
       context.sessionStore.edit { it[languageDirtyKey] = false }
+      true
     } else {
-      setLanguage(AppLanguage.fromCode(remoteCode), markDirty = false)
-      context.sessionStore.edit { it[languageDirtyKey] = false }
+      val resolvedRemote = AppLanguage.fromCode(remoteCode)
+      val changed = resolvedRemote != localLanguage
+      if (changed) {
+        setLanguage(resolvedRemote, markDirty = false)
+      }
+      if (localDirty) {
+        context.sessionStore.edit { it[languageDirtyKey] = false }
+      }
+      changed
     }
   }
 
   internal fun isOnline(): Boolean {
-    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
     val network = manager.activeNetwork ?: return false
     val caps = manager.getNetworkCapabilities(network) ?: return false
-    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    return hasValidatedInternet(
+      hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+      hasValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+    )
   }
 
-  private suspend fun downloadMachineImageIfExists(machineId: String, imageStorageUrl: String): String? =
-    storageReferencesFromUrl(imageStorageUrl).firstNotNullOfOrNull { ref ->
-      runCatching {
-        ref.metadata.await()
-        val extension = ref.name.substringAfterLast('.', "png").ifBlank { "png" }
-        val imageDir = File(context.filesDir, "machine-images").apply { mkdirs() }
-        val imageFile = File(imageDir, "$machineId.$extension")
-        ref.getFile(imageFile).await()
-        imageFile.absolutePath
-      }.getOrNull()
+  private fun isLocalImageFileValid(path: String?): Boolean {
+    if (path.isNullOrBlank()) return false
+    val file = File(path)
+    return file.exists() && file.isFile && file.length() > 0L
+  }
+
+  private fun deleteLocalImageIfPresent(path: String?) {
+    if (path.isNullOrBlank()) return
+    runCatching { File(path).takeIf { it.exists() }?.delete() }
+  }
+
+  private data class CachedImageResult(
+    val localPath: String?,
+    val metadataHash: String,
+    val downloaded: Boolean,
+  )
+
+  private suspend fun syncMachineImage(
+    machineId: String,
+    imageStorageUrl: String,
+    existingLocalPath: String?,
+    existingMetadataHash: String,
+    checkMetadataOnlyIfUnchanged: Boolean,
+  ): CachedImageResult {
+    for (ref in storageReferencesFromUrl(imageStorageUrl)) {
+      val resolved =
+        runCatching {
+          val metadata = ref.metadata.await()
+          val remoteHash = buildImageMetadataHash(metadata.md5Hash, metadata.updatedTimeMillis, metadata.sizeBytes)
+          if (
+            checkMetadataOnlyIfUnchanged &&
+            isLocalImageFileValid(existingLocalPath) &&
+            !shouldDownloadAfterMetadataCheck(existingMetadataHash, remoteHash)
+          ) {
+            return@runCatching CachedImageResult(
+              localPath = existingLocalPath,
+              metadataHash = remoteHash,
+              downloaded = false,
+            )
+          }
+          val extension = ref.name.substringAfterLast('.', "png").ifBlank { "png" }
+          val imageDir = File(context.filesDir, "machine-images").apply { mkdirs() }
+          val imageFile = File(imageDir, "$machineId.$extension")
+          ref.getFile(imageFile).await()
+          if (!existingLocalPath.isNullOrBlank() && existingLocalPath != imageFile.absolutePath) {
+            deleteLocalImageIfPresent(existingLocalPath)
+          }
+          CachedImageResult(
+            localPath = imageFile.absolutePath,
+            metadataHash = remoteHash,
+            downloaded = true,
+          )
+        }.getOrNull()
+      if (resolved != null) return resolved
     }
+    return CachedImageResult(
+      localPath = existingLocalPath?.takeIf { isLocalImageFileValid(it) },
+      metadataHash = existingMetadataHash,
+      downloaded = false,
+    )
+  }
+
+  private companion object {
+    const val TAG = "GymRepository"
+    const val IMAGE_DOWNLOAD_CONCURRENCY = 4
+  }
 
   private fun storageReferencesFromUrl(imageStorageUrl: String): List<StorageReference> {
     val trimmed = imageStorageUrl.trim()
@@ -890,6 +1096,26 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
       repository.saveWorkout(session, current.workoutSets.map { it.copy(sessionId = session.id) })
       repository.clearActiveWorkoutDraft()
       _state.update { it.copy(workoutSets = emptyList(), workoutStartedAt = null, selectedWorkoutMachineIds = emptyList(), noMusicWorkoutMode = false, message = "今日のトレーニングを保存しました", screen = Screen.History) }
+      triggerAutoUploadWorkout(isEdit = false)
+    }
+  }
+
+  private fun triggerAutoUploadWorkout(isEdit: Boolean) {
+    launchSafe {
+      val outcome = repository.autoUploadPendingWorkouts()
+      val feedback =
+        when (outcome.status) {
+          AutoUploadStatus.UPLOADED ->
+            if (isEdit) "履歴を更新しました（クラウド同期済み）" else "今日のトレーニングを保存しました（クラウド同期済み）"
+          AutoUploadStatus.SKIPPED_OFFLINE ->
+            if (isEdit) null else "今日のトレーニングを保存しました（オフラインのため未同期）"
+          AutoUploadStatus.FAILED ->
+            if (isEdit) null else "今日のトレーニングを保存しました（自動アップロード保留中）"
+          AutoUploadStatus.SKIPPED_NOT_LOGGED_IN, AutoUploadStatus.NO_PENDING_RECORDS -> null
+        }
+      if (feedback != null) {
+        _state.update { it.copy(message = feedback) }
+      }
     }
   }
 
@@ -991,6 +1217,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     launchSafe {
       repository.saveWorkout(session.copy(synced = false), sets)
       _state.update { it.copy(historyEditSessionId = "", message = "履歴を更新しました", screen = Screen.History) }
+      triggerAutoUploadWorkout(isEdit = true)
     }
   }
 
@@ -1187,6 +1414,13 @@ private fun com.google.firebase.firestore.DocumentSnapshot.machineNumberString()
     is String -> value.trim().ifBlank { null }
     is Number -> value.toLong().toString()
     else -> null
+  }
+
+private fun com.google.firebase.firestore.DocumentSnapshot.machineUpdatedAtMillis(): Long =
+  when (val value = get("updatedAt")) {
+    is Number -> value.toLong()
+    is com.google.firebase.Timestamp -> value.toDate().time
+    else -> 0L
   }
 
 private fun com.google.firebase.firestore.DocumentSnapshot.translation(languageCode: String, field: String): String {

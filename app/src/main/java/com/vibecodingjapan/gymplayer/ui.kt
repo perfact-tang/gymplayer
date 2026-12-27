@@ -978,7 +978,8 @@ private fun MainContent(state: AppState, vm: AppViewModel) {
 @Composable
 private fun HomeScreen(state: AppState, vm: AppViewModel) {
   val isCompact = LocalIsCompact.current
-  val syncStatus = if (state.session.lastSyncAt > 0) "最新" else "未同期"
+  val isSynced = state.session.lastSyncAt > 0 && state.sessions.all { it.synced }
+  val syncStatus = if (isSynced) "最新" else "未同期"
 
   if (isCompact) {
     Column(
@@ -1002,14 +1003,14 @@ private fun HomeScreen(state: AppState, vm: AppViewModel) {
         Row(
           Modifier
             .clip(CircleShape)
-            .background(if (state.session.lastSyncAt > 0) GreenSoft else Panel2)
-            .border(1.dp, if (state.session.lastSyncAt > 0) Color(0x5534D399) else Line, CircleShape)
+            .background(if (isSynced) GreenSoft else Panel2)
+            .border(1.dp, if (isSynced) Color(0x5534D399) else Line, CircleShape)
             .clickable { vm.navigate(Screen.Settings) }
             .padding(horizontal = 10.dp, vertical = 5.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-          Box(Modifier.size(6.dp).clip(CircleShape).background(if (state.session.lastSyncAt > 0) Green else Gold))
+          Box(Modifier.size(6.dp).clip(CircleShape).background(if (isSynced) Green else Gold))
           Text("クラウド同期 : $syncStatus", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFD5DCE7))
         }
       }

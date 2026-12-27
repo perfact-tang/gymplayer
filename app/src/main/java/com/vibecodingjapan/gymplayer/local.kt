@@ -38,6 +38,7 @@ data class MachineEntity(
   val descriptionZh: String = "",
   val descriptionEn: String = "",
   val descriptionKo: String = "",
+  val imageMetadataHash: String = "",
 )
 
 @Entity(tableName = "workout_sessions")
@@ -99,8 +100,14 @@ interface GymPlayerDao {
   @Query("SELECT * FROM machines ORDER BY CAST(number AS INTEGER), number")
   fun machines(): Flow<List<MachineEntity>>
 
+  @Query("SELECT * FROM machines")
+  suspend fun allMachinesOnce(): List<MachineEntity>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertMachines(machines: List<MachineEntity>)
+
+  @Query("DELETE FROM machines WHERE id IN (:ids)")
+  suspend fun deleteMachinesByIds(ids: List<String>)
 
   @Query("DELETE FROM machines")
   suspend fun clearMachines()
@@ -183,7 +190,7 @@ interface GymPlayerDao {
 
 @Database(
   entities = [UserSessionEntity::class, MachineEntity::class, WorkoutSessionEntity::class, WorkoutSetEntity::class, ActiveWorkoutDraftEntity::class, DeletedWorkoutSessionEntity::class, PlaylistEntity::class, TrackEntity::class],
-  version = 8,
+  version = 9,
   exportSchema = false,
 )
 abstract class GymPlayerDatabase : RoomDatabase() {
@@ -311,5 +318,12 @@ val MIGRATION_7_8 =
       db.execSQL("ALTER TABLE machines ADD COLUMN descriptionZh TEXT NOT NULL DEFAULT ''")
       db.execSQL("ALTER TABLE machines ADD COLUMN descriptionEn TEXT NOT NULL DEFAULT ''")
       db.execSQL("ALTER TABLE machines ADD COLUMN descriptionKo TEXT NOT NULL DEFAULT ''")
+    }
+  }
+
+val MIGRATION_8_9 =
+  object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+      db.execSQL("ALTER TABLE machines ADD COLUMN imageMetadataHash TEXT NOT NULL DEFAULT ''")
     }
   }
