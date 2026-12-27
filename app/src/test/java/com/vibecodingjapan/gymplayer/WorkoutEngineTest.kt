@@ -361,6 +361,14 @@ class WorkoutEngineTest {
     assertFalse(controller.dismiss())
     assertEquals(1, alertStopCount)
     assertEquals(1, focusAbandonCount)
+
+    // Delayed AlarmManager wakeup for a cancelled rest period is also ignored
+    val cancelledDeadlineKey = 250_000L
+    assertFalse(controller.dismiss(cancelledTriggerKey = cancelledDeadlineKey))
+    assertFalse(controller.onRestEnded(cancelledDeadlineKey))
+    assertFalse(controller.isInterruptionActive)
+    assertEquals(1, focusRequestCount)
+    assertEquals(1, alertPlayCount)
   }
 
   @Test

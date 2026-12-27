@@ -36,7 +36,11 @@ class RestTimerAlarmReceiver : BroadcastReceiver() {
           voiceVolume = voiceVolume,
           alarmVolume = alarmVolume,
         )
-      ContextCompat.startForegroundService(context, serviceIntent)
+      runCatching {
+        ContextCompat.startForegroundService(context, serviceIntent)
+      }.onFailure {
+        runCatching { context.startService(serviceIntent) }
+      }
     } finally {
       runCatching {
         if (wakeLock?.isHeld == true) {

@@ -276,7 +276,7 @@ class GymMediaPlaybackService : MediaSessionService() {
         val language = AppLanguage.fromCode(intent.getStringExtra(EXTRA_LANGUAGE_CODE))
         val voiceVolume = intent.getFloatExtra(EXTRA_VOICE_VOLUME, 1f).coerceIn(0.5f, 1f)
         val alarmVolume = intent.getFloatExtra(EXTRA_ALARM_VOLUME, 100f).coerceIn(50f, 100f)
-        handleRestExpired(triggerKey, language, voiceVolume, alarmVolume)
+        handleRestExpired(triggerKey, language, voiceVolume, alarmVolume, fromForegroundServiceIntent = true)
         return START_NOT_STICKY
       }
       ACTION_CANCEL_REST_TIMER -> {
@@ -376,6 +376,7 @@ class GymMediaPlaybackService : MediaSessionService() {
     language: AppLanguage,
     voiceVolume: Float,
     alarmVolume: Float,
+    fromForegroundServiceIntent: Boolean = false,
   ) {
     restCountdownJob?.cancel()
     restCountdownJob = null
@@ -385,31 +386,40 @@ class GymMediaPlaybackService : MediaSessionService() {
     activeAlarmVolume = alarmVolume
     cancelAlarmManagerWakeup()
 
-    val alertNotification = buildRestEndedNotification(language)
-    startForegroundCompat(REST_ALERT_NOTIFICATION_ID, alertNotification)
-    cancelCountdownNotification()
-
-    // Sync ViewModel state immediately so UI reflects "rest ended" if active or on resume.
-    GymRestTimerBridge.onRestExpired?.invoke()
-
     // Idempotently request exclusive transient AudioFocus and play TTS + alarm ring.
-    interruptionController.onRestEnded(triggerKey)
+    val newlyTriggered = interruptionController.onRestEnded(triggerKey)
+    if (newlyTriggered) {
+      val alertNotification = buildRestEndedNotification(language)
+      startForegroundCompat(REST_ALERT_NOTIFICATION_ID, alertNotification)
+      cancelCountdownNotification()
+      // Sync ViewModel state without bouncing a redundant triggerRestEndInterruption intent back.
+      GymRestTimerBridge.onRestExpired?.invoke()
+    } else if (fromForegroundServiceIntent && !interruptionController.isInterruptionActive) {
+      // Satisfy Android's startForegroundService contract silently without re-posting a vibrating alert.
+      startForegroundCompat(REST_TIMER_NOTIFICATION_ID, buildCountdownNotification(0, language))
+      stopForegroundIfMediaIdle()
+    }
   }
 
   private fun cancelRestCountdown(stopForegroundIfIdle: Boolean) {
+    val cancelledDeadline = activeDeadlineElapsedMs
     restCountdownJob?.cancel()
     restCountdownJob = null
     activeDeadlineElapsedMs = null
     cancelAlarmManagerWakeup()
     cancelCountdownNotification()
+    if (cancelledDeadline != null && !interruptionController.isInterruptionActive) {
+      interruptionController.dismiss(cancelledTriggerKey = cancelledDeadline)
+    }
     if (stopForegroundIfIdle && !interruptionController.isInterruptionActive) {
       stopForegroundIfMediaIdle()
     }
   }
 
   private fun dismissRestAlertAndCleanup() {
+    val cancelledDeadline = activeDeadlineElapsedMs
     cancelRestCountdown(stopForegroundIfIdle = false)
-    interruptionController.dismiss()
+    interruptionController.dismiss(cancelledTriggerKey = cancelledDeadline)
     cancelRestAlertNotification()
     stopForegroundIfMediaIdle()
   }

@@ -1100,7 +1100,7 @@ class AppViewModel(
     _state.update { it.applyRestTick() }
   }
 
-  fun syncRestTimerNow() {
+  fun syncRestTimerNow(notifyHost: Boolean = true) {
     var expiredTriggerKey: Long? = null
     var expiredState: AppState? = null
     _state.update { current ->
@@ -1117,12 +1117,14 @@ class AppViewModel(
     if (triggerKey != null && finalState != null) {
       restTimerJob?.cancel()
       restTimerJob = null
-      restTimerHost?.triggerRestEndInterruption(
-        triggerKey = triggerKey,
-        language = finalState.language,
-        voiceVolume = finalState.restVoiceVolume,
-        alarmVolume = finalState.restAlarmVolume,
-      )
+      if (notifyHost) {
+        restTimerHost?.triggerRestEndInterruption(
+          triggerKey = triggerKey,
+          language = finalState.language,
+          voiceVolume = finalState.restVoiceVolume,
+          alarmVolume = finalState.restAlarmVolume,
+        )
+      }
     }
   }
 

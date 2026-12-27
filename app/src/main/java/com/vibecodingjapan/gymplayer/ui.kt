@@ -229,7 +229,7 @@ class GymPlayerAndroidViewModel(application: Application) : AndroidViewModel(app
   val updateManager = AppUpdateManager(application)
 
   init {
-    GymRestTimerBridge.onRestExpired = { inner.syncRestTimerNow() }
+    GymRestTimerBridge.onRestExpired = { inner.syncRestTimerNow(notifyHost = false) }
   }
 
   override fun onCleared() {

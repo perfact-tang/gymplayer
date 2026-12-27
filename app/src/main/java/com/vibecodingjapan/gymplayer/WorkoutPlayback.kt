@@ -65,7 +65,10 @@ class RestInterruptionController(
   }
 
   @Synchronized
-  fun dismiss(): Boolean {
+  fun dismiss(cancelledTriggerKey: Long? = null): Boolean {
+    if (cancelledTriggerKey != null && cancelledTriggerKey > 0L) {
+      lastTriggeredKey = cancelledTriggerKey
+    }
     if (!isInterruptionActive) return false
     isInterruptionActive = false
     onStopAlert()
