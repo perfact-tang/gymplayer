@@ -128,12 +128,14 @@ import com.vibecodingjapan.gymplayer.MachineCategory
 import com.vibecodingjapan.gymplayer.PlaybackMode
 import com.vibecodingjapan.gymplayer.R
 import com.vibecodingjapan.gymplayer.Screen
+import com.vibecodingjapan.gymplayer.SilentAudioTrack
 import com.vibecodingjapan.gymplayer.Track
 import com.vibecodingjapan.gymplayer.WeightUnit
 import com.vibecodingjapan.gymplayer.WorkoutSet
 import com.vibecodingjapan.gymplayer.currentTrainingWeight
 import com.vibecodingjapan.gymplayer.displayWeightFromLb
 import com.vibecodingjapan.gymplayer.displayWeightToLb
+import com.vibecodingjapan.gymplayer.isSilentBluetoothKeepAliveActive
 import kotlinx.coroutines.delay
 import java.io.File
 import java.time.LocalDate
@@ -262,6 +264,8 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
         false
       } else if (event.action != KeyEvent.ACTION_DOWN) {
         true
+      } else if (event.repeatCount > 0) {
+        true
       } else {
         when (event.keyCode) {
           KeyEvent.KEYCODE_MEDIA_PLAY -> {
@@ -269,7 +273,7 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
             true
           }
           KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-            appViewModel.setPlaying(false)
+            appViewModel.handleMediaPlayPauseCommand(playingWhenNotResting = false)
             true
           }
           KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
@@ -278,16 +282,24 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
             true
           }
           KeyEvent.KEYCODE_MEDIA_NEXT -> {
-            appViewModel.playNextTrack()
+            appViewModel.handleMediaNextCommand()
             true
           }
           KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-            if (event.repeatCount == 0) appViewModel.handleMediaPreviousCommand()
+            appViewModel.handleMediaPreviousCommand()
             true
           }
           else -> false
         }
       }
+    }
+    GymMediaBridge.onSkipNext = {
+      appViewModel.handleMediaNextCommand()
+      true
+    }
+    GymMediaBridge.onSkipPrevious = {
+      appViewModel.handleMediaPreviousCommand()
+      true
     }
     val sessionToken = SessionToken(context, ComponentName(context, GymMediaPlaybackService::class.java))
     val controllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
@@ -301,6 +313,8 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
     )
     onDispose {
       GymMediaBridge.mediaButtonHandler = null
+      GymMediaBridge.onSkipNext = null
+      GymMediaBridge.onSkipPrevious = null
       player = null
       MediaController.releaseFuture(controllerFuture)
     }
@@ -310,17 +324,24 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
     val listener =
       object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-          if (playbackState == Player.STATE_ENDED) appViewModel.onTrackEnded()
+          if (
+            playbackState == Player.STATE_ENDED &&
+            activePlayer.currentMediaItem?.mediaId != SilentAudioTrack.MEDIA_ID
+          ) {
+            appViewModel.onTrackEnded()
+          }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
           val current = appViewModel.state.value
-          if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST && current.isPlaying != playWhenReady) {
-            if (playWhenReady) {
-              appViewModel.handleMediaPlayPauseCommand(playingWhenNotResting = true)
-            } else {
-              appViewModel.setPlaying(false)
+          if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return
+          if (current.isSilentBluetoothKeepAliveActive) {
+            if (!playWhenReady) {
+              appViewModel.handleMediaPlayPauseCommand(playingWhenNotResting = false)
+              activePlayer.play()
             }
+          } else if (current.isPlaying != playWhenReady) {
+            appViewModel.handleMediaPlayPauseCommand(playingWhenNotResting = playWhenReady)
           }
         }
       }
@@ -338,36 +359,66 @@ fun GymPlayerApp(viewModel: GymPlayerAndroidViewModel = viewModel()) {
       delay(1000)
     }
   }
-  LaunchedEffect(state.isPlaying, player) {
+  var lastLoadedTrackKey by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(state.isSilentBluetoothKeepAliveActive, state.currentTrack?.id, state.playbackRequestId, state.language, player) {
     val activePlayer = player ?: return@LaunchedEffect
-    if (state.isPlaying) activePlayer.play() else activePlayer.pause()
+    if (state.isSilentBluetoothKeepAliveActive) {
+      val silentTitle = localizeUiText("無音楽トレーニング", state.language)
+      if (activePlayer.currentMediaItem?.mediaId != SilentAudioTrack.MEDIA_ID) {
+        activePlayer.setMediaItem(SilentAudioTrack.mediaItem(context.applicationContext, silentTitle))
+        activePlayer.repeatMode = Player.REPEAT_MODE_ONE
+        activePlayer.prepare()
+      }
+      lastLoadedTrackKey = SilentAudioTrack.MEDIA_ID
+      activePlayer.playWhenReady = true
+    } else {
+      val track = state.currentTrack
+      if (track != null) {
+        val trackKey = "${track.id}#${state.playbackRequestId}"
+        if (lastLoadedTrackKey != trackKey || activePlayer.currentMediaItem?.mediaId != track.id) {
+          val metadata =
+            MediaMetadata.Builder()
+              .setTitle(track.title)
+              .setArtist(track.artist.ifBlank { null })
+              .build()
+          val mediaItem =
+            MediaItem.Builder()
+              .setMediaId(track.id)
+              .setUri(track.uri)
+              .setMediaMetadata(metadata)
+              .build()
+          activePlayer.setMediaItem(mediaItem)
+          activePlayer.repeatMode =
+            if (state.playbackMode == PlaybackMode.SingleLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+          activePlayer.prepare()
+          lastLoadedTrackKey = trackKey
+        }
+        activePlayer.playWhenReady = state.isPlaying
+      } else if (activePlayer.currentMediaItem?.mediaId == SilentAudioTrack.MEDIA_ID) {
+        activePlayer.stop()
+        activePlayer.clearMediaItems()
+        activePlayer.repeatMode = Player.REPEAT_MODE_OFF
+        lastLoadedTrackKey = null
+      }
+    }
   }
-  LaunchedEffect(state.playbackMode, player) {
+  LaunchedEffect(state.isPlaying, state.isSilentBluetoothKeepAliveActive, player) {
+    val activePlayer = player ?: return@LaunchedEffect
+    val shouldPlay = state.isSilentBluetoothKeepAliveActive || state.isPlaying
+    if (shouldPlay) activePlayer.play() else activePlayer.pause()
+  }
+  LaunchedEffect(state.playbackMode, state.isSilentBluetoothKeepAliveActive, player) {
     val activePlayer = player ?: return@LaunchedEffect
     activePlayer.repeatMode =
-      if (state.playbackMode == PlaybackMode.SingleLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+      if (state.isSilentBluetoothKeepAliveActive || state.playbackMode == PlaybackMode.SingleLoop) {
+        Player.REPEAT_MODE_ONE
+      } else {
+        Player.REPEAT_MODE_OFF
+      }
   }
-  LaunchedEffect(state.currentTrack?.id, state.playbackRequestId, player) {
+  LaunchedEffect(state.currentTrack?.id, state.isPlaying, state.isSilentBluetoothKeepAliveActive, player) {
     val activePlayer = player ?: return@LaunchedEffect
-    val track = state.currentTrack ?: return@LaunchedEffect
-    val metadata =
-      MediaMetadata.Builder()
-        .setTitle(track.title)
-        .setArtist(track.artist.ifBlank { null })
-        .build()
-    val mediaItem =
-      MediaItem.Builder()
-        .setMediaId(track.id)
-        .setUri(track.uri)
-        .setMediaMetadata(metadata)
-        .build()
-    activePlayer.setMediaItem(mediaItem)
-    activePlayer.prepare()
-    activePlayer.playWhenReady = state.isPlaying
-  }
-  LaunchedEffect(state.currentTrack?.id, state.isPlaying, player) {
-    val activePlayer = player ?: return@LaunchedEffect
-    while (state.currentTrack != null) {
+    while (!state.isSilentBluetoothKeepAliveActive && state.currentTrack != null) {
       appViewModel.updatePlaybackProgress(activePlayer.currentPosition.coerceAtLeast(0L), activePlayer.duration.coerceAtLeast(0L))
       delay(500)
     }
@@ -606,22 +657,35 @@ private fun MobileTopBar(state: AppState, vm: AppViewModel, currentTime: LocalTi
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+      val canTogglePlay = hasTrack || isResting
       Text(
-        if (state.isPlaying) "⏸" else "▶",
+        if (state.isPlaying && !state.noMusicWorkoutMode) "⏸" else "▶",
         fontSize = 13.sp,
-        color = if (hasTrack) Green else Muted,
-        modifier = Modifier.clickable(enabled = hasTrack) { vm.togglePlay() },
+        color = if (canTogglePlay) Green else Muted,
+        modifier = Modifier.clickable(enabled = canTogglePlay) { vm.togglePlay() },
       )
-      MaterialText(
-        state.currentTrack?.title ?: "GymPlayer",
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = if (hasTrack) Color.White else Muted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.weight(1f),
-      )
-      if (hasTrack) {
+      if (state.isSilentBluetoothKeepAliveActive) {
+        Text(
+          "🎧 無音楽BT",
+          fontSize = 12.sp,
+          fontWeight = FontWeight.SemiBold,
+          color = Color(0xFFA9BEFF),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+      } else {
+        MaterialText(
+          state.currentTrack?.title ?: "GymPlayer",
+          fontSize = 12.sp,
+          fontWeight = FontWeight.SemiBold,
+          color = if (hasTrack) Color.White else Muted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+      }
+      if (hasTrack && !state.noMusicWorkoutMode) {
         Text(
           "⏭",
           fontSize = 12.sp,
@@ -846,21 +910,27 @@ private fun TabletTopStatus(state: AppState, vm: AppViewModel, currentTime: Loca
 @Composable
 private fun MusicBar(state: AppState, vm: AppViewModel, modifier: Modifier = Modifier) {
   val hasTrack = state.currentTrack != null
+  val isResting = state.restRemaining > 0 || state.isRestAlarmRinging
+  val canTogglePlay = hasTrack || isResting
   val duration = state.playbackDurationMs.takeIf { it > 0 } ?: state.currentTrack?.durationMs ?: 0
   val progress = if (duration > 0) (state.playbackPositionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
   GlassPanel(modifier.fillMaxHeight(), contentPadding = 10.dp) {
     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
       Text(playbackModeIcon(state.playbackMode), fontSize = 16.sp, color = Muted, modifier = Modifier.clickable { vm.cyclePlaybackMode() })
-      Text("⏮", fontSize = 16.sp, color = if (hasTrack) Color.White else Muted, modifier = Modifier.clickable(enabled = hasTrack) { vm.playPreviousTrack() })
-      Text(if (state.isPlaying) "⏸" else "▶", fontSize = 18.sp, color = if (hasTrack) Green else Muted, modifier = Modifier.clickable(enabled = hasTrack) { vm.togglePlay() })
-      Text("⏭", fontSize = 16.sp, color = if (hasTrack) Color.White else Muted, modifier = Modifier.clickable(enabled = hasTrack) { vm.playNextTrack() })
+      Text("⏮", fontSize = 16.sp, color = if (hasTrack && !state.noMusicWorkoutMode) Color.White else Muted, modifier = Modifier.clickable(enabled = hasTrack && !state.noMusicWorkoutMode) { vm.playPreviousTrack() })
+      Text(if (state.isPlaying && !state.noMusicWorkoutMode) "⏸" else "▶", fontSize = 18.sp, color = if (canTogglePlay) Green else Muted, modifier = Modifier.clickable(enabled = canTogglePlay) { vm.togglePlay() })
+      Text("⏭", fontSize = 16.sp, color = if (hasTrack && !state.noMusicWorkoutMode) Color.White else Muted, modifier = Modifier.clickable(enabled = hasTrack && !state.noMusicWorkoutMode) { vm.playNextTrack() })
       Column(Modifier.weight(1f)) {
-        MaterialText(state.currentTrack?.title.orEmpty().ifBlank { "GymPlayer Audio" }, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (hasTrack) Color.White else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (hasTrack && !state.currentTrack?.artist.isNullOrBlank()) {
-          MaterialText(state.currentTrack?.artist.orEmpty(), color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (state.isSilentBluetoothKeepAliveActive) {
+          Text("🎧 無音楽トレーニング", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFA9BEFF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else {
+          MaterialText(state.currentTrack?.title.orEmpty().ifBlank { "GymPlayer Audio" }, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (hasTrack) Color.White else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          if (hasTrack && !state.currentTrack?.artist.isNullOrBlank()) {
+            MaterialText(state.currentTrack?.artist.orEmpty(), color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
         }
       }
-      if (hasTrack) {
+      if (hasTrack && !state.isSilentBluetoothKeepAliveActive) {
         MaterialText(formatDuration(state.playbackPositionMs), color = Color(0xFFD5DCE7), fontSize = 11.sp)
         Box(Modifier.width(100.dp).height(4.dp).clip(RoundedCornerShape(100.dp)).background(Line)) {
           Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(Green))
@@ -1876,7 +1946,7 @@ private fun TrainingScreen(state: AppState, vm: AppViewModel) {
             )
           }
 
-          // Compact Rest Duration Setting Row (when not resting)
+          // Compact Rest Duration + No-Music Bluetooth Control Row (when not resting)
           if (!isRestActive) {
             Row(
               Modifier
@@ -1887,7 +1957,28 @@ private fun TrainingScreen(state: AppState, vm: AppViewModel) {
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-              Text("休憩", fontSize = 12.sp, color = Muted, fontWeight = FontWeight.SemiBold)
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("休憩", fontSize = 12.sp, color = Muted, fontWeight = FontWeight.SemiBold)
+                Box(
+                  Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (state.isSilentBluetoothKeepAliveActive) BlueSoft else Panel3)
+                    .border(
+                      1.dp,
+                      if (state.isSilentBluetoothKeepAliveActive) Blue else Line,
+                      RoundedCornerShape(8.dp),
+                    )
+                    .clickable { vm.toggleNoMusicWorkoutMode() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                  Text(
+                    "🎧 無音楽BT",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (state.isSilentBluetoothKeepAliveActive) Color(0xFFA9BEFF) else Muted,
+                  )
+                }
+              }
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                   value = restSeconds,
@@ -2048,9 +2139,30 @@ private fun TrainingScreen(state: AppState, vm: AppViewModel) {
         } else {
           GlassPanel(Modifier.fillMaxWidth(), contentPadding = 12.dp) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-              Column {
+              Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("トレーニング中", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text("休憩", color = Muted, fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Text("休憩", color = Muted, fontSize = 11.sp)
+                  Box(
+                    Modifier
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(if (state.isSilentBluetoothKeepAliveActive) BlueSoft else Panel3)
+                      .border(
+                        1.dp,
+                        if (state.isSilentBluetoothKeepAliveActive) Blue else Line,
+                        RoundedCornerShape(8.dp),
+                      )
+                      .clickable { vm.toggleNoMusicWorkoutMode() }
+                      .padding(horizontal = 8.dp, vertical = 3.dp),
+                  ) {
+                    Text(
+                      "🎧 無音楽BT",
+                      fontSize = 11.sp,
+                      fontWeight = FontWeight.Bold,
+                      color = if (state.isSilentBluetoothKeepAliveActive) Color(0xFFA9BEFF) else Muted,
+                    )
+                  }
+                }
               }
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(

@@ -610,32 +610,36 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
   }
 
   fun togglePlay() {
-    _state.update { current ->
-      if (current.currentTrack == null) current else current.copy(isPlaying = !current.isPlaying)
-    }
+    _state.update { it.applyPlayPauseCommand() }
+  }
+
+  fun toggleNoMusicWorkoutMode() {
+    setNoMusicWorkoutMode(!_state.value.noMusicWorkoutMode)
+  }
+
+  fun setNoMusicWorkoutMode(enabled: Boolean) {
+    _state.update { it.applyNoMusicWorkoutMode(enabled) }
   }
 
   fun handleMediaPlayPauseCommand(playingWhenNotResting: Boolean? = null) {
-    _state.update { current ->
-      if (current.restRemaining > 0 || current.isRestAlarmRinging) {
-        current.copy(
-          restRemaining = 0,
-          isRestAlarmRinging = false,
-          isPlaying = current.currentTrack != null,
-          resumeMusicAfterAlarm = false,
-        )
-      } else if (current.currentTrack == null) {
-        current
-      } else {
-        current.copy(isPlaying = playingWhenNotResting ?: !current.isPlaying)
+    when (_state.value.resolveMediaPlayPauseAction(playingWhenNotResting)) {
+      MediaControlAction.EXIT_REST_AND_START_WORKOUT -> {
+        _state.update { it.applyPlayPauseCommand(playingWhenNotResting) }
       }
+      MediaControlAction.COMPLETE_SET -> {
+        completeSelectedSetFromMediaControl()
+      }
+      MediaControlAction.TOGGLE_OR_SET_MUSIC -> {
+        _state.update { it.applyPlayPauseCommand(playingWhenNotResting) }
+      }
+      else -> Unit
     }
   }
 
   fun setPlaying(playing: Boolean) {
     _state.update { current ->
-      if (current.currentTrack == null) {
-        current
+      if (current.noMusicWorkoutMode || current.currentTrack == null) {
+        current.copy(isPlaying = false)
       } else {
         current.copy(
           isPlaying = playing,
@@ -672,7 +676,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
         } else {
           playlistTracks
         }
-      current.copy(currentTrack = track, currentPlaylistId = track.playlistId, playbackQueue = queue, isPlaying = true, playbackPositionMs = 0, playbackRequestId = current.playbackRequestId + 1, message = "再生中: ${track.title}")
+      current.copy(currentTrack = track, currentPlaylistId = track.playlistId, playbackQueue = queue, noMusicWorkoutMode = false, isPlaying = true, playbackPositionMs = 0, playbackRequestId = current.playbackRequestId + 1, message = "再生中: ${track.title}")
     }
   }
 
@@ -684,7 +688,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
       _state.update { it.copy(message = "プレイリストに曲がありません") }
       return
     }
-    _state.update { it.copy(currentPlaylistId = playlistId, playbackQueue = queue, currentTrack = first, isPlaying = true, playbackPositionMs = 0, playbackRequestId = it.playbackRequestId + 1, message = "プレイリストを再生中") }
+    _state.update { it.copy(currentPlaylistId = playlistId, playbackQueue = queue, currentTrack = first, noMusicWorkoutMode = false, isPlaying = true, playbackPositionMs = 0, playbackRequestId = it.playbackRequestId + 1, message = "プレイリストを再生中") }
   }
 
   fun playNextTrack() {
@@ -696,8 +700,32 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
   }
 
   fun handleMediaPreviousCommand() {
-    if (!completeSelectedSetFromMediaPrevious()) {
-      playPreviousTrack()
+    when (_state.value.resolveMediaPreviousAction()) {
+      MediaControlAction.EXIT_REST_AND_START_WORKOUT -> {
+        _state.update { it.applyPlayPauseCommand(playingWhenNotResting = true) }
+      }
+      MediaControlAction.COMPLETE_SET -> {
+        completeSelectedSetFromMediaControl()
+      }
+      MediaControlAction.PLAY_PREVIOUS_TRACK -> {
+        playPreviousTrack()
+      }
+      else -> Unit
+    }
+  }
+
+  fun handleMediaNextCommand() {
+    when (_state.value.resolveMediaNextAction()) {
+      MediaControlAction.EXIT_REST_AND_START_WORKOUT -> {
+        _state.update { it.applyPlayPauseCommand(playingWhenNotResting = true) }
+      }
+      MediaControlAction.COMPLETE_SET -> {
+        completeSelectedSetFromMediaControl()
+      }
+      MediaControlAction.PLAY_NEXT_TRACK -> {
+        playNextTrack()
+      }
+      else -> Unit
     }
   }
 
@@ -807,17 +835,9 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
     updatedState?.let(::persistActiveWorkoutDraft)
   }
 
-  private fun completeSelectedSetFromMediaPrevious(): Boolean {
+  private fun completeSelectedSetFromMediaControl(): Boolean {
     val current = _state.value
-    val machine = current.selectedMachine
-    val canCompleteSet =
-      current.screen == Screen.Training &&
-        current.currentTrack != null &&
-        current.isPlaying &&
-        current.restRemaining == 0 &&
-        !current.isRestAlarmRinging &&
-        current.workoutSets.count { it.machineId == machine.id } < machine.targetSets
-    if (!canCompleteSet) return false
+    if (!current.canCompleteSetFromMediaButton()) return false
 
     completeSet(
       weight = current.currentTrainingWeight(),
@@ -828,19 +848,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
   }
 
   fun tickRest() {
-    _state.update {
-      if (it.restRemaining <= 1) {
-        it.copy(
-          restRemaining = 0,
-          isRestAlarmRinging = true,
-          restEndAnnouncementId = it.restEndAnnouncementId + 1,
-          resumeMusicAfterAlarm = it.resumeMusicAfterAlarm,
-          isPlaying = false,
-        )
-      } else {
-        it.copy(restRemaining = it.restRemaining - 1)
-      }
-    }
+    _state.update { it.applyRestTick() }
   }
 
   fun endRestOrStopAlarm() {
@@ -881,7 +889,7 @@ class AppViewModel(private val repository: GymRepository) : androidx.lifecycle.V
       )
       repository.saveWorkout(session, current.workoutSets.map { it.copy(sessionId = session.id) })
       repository.clearActiveWorkoutDraft()
-      _state.update { it.copy(workoutSets = emptyList(), workoutStartedAt = null, selectedWorkoutMachineIds = emptyList(), message = "今日のトレーニングを保存しました", screen = Screen.History) }
+      _state.update { it.copy(workoutSets = emptyList(), workoutStartedAt = null, selectedWorkoutMachineIds = emptyList(), noMusicWorkoutMode = false, message = "今日のトレーニングを保存しました", screen = Screen.History) }
     }
   }
 
@@ -1041,6 +1049,7 @@ data class AppState(
   val workoutCompleteSetCount: Int = 0,
   val isRestAlarmRinging: Boolean = false,
   val resumeMusicAfterAlarm: Boolean = false,
+  val noMusicWorkoutMode: Boolean = false,
   val isPlaying: Boolean = false,
 ) {
   val workoutMachines: List<Machine>
